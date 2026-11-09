@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0 · 2026-11-08
+
+«Qué pasó» ahora va por temas, y el libro se lee mejor.
+
+- **«Qué pasó» por temas.** Cada tema junta lo que contaron varias fuentes: un resumen, la lectura recomendada y las otras posturas. `diario.json` pasa de `lo_que_paso` + `coinciden` a `temas`. Un `diario.json` viejo con `lo_que_paso` se arma igual (un tema por hecho).
+- **«En qué difieren» es opcional.** Sale solo si 2 o más fuentes cuentan algo distinto de verdad (un dato, una cifra, una postura). Si no, no aparece, y ya no se escribe relleno tipo «no se contradicen».
+- **Se va «Dónde coinciden y dónde no».** Su trabajo lo hace «En qué difieren», tema por tema. Sale del mail, del libro y del índice.
+- **Libro (EPUB).** Las lecturas destacadas quedan arriba solo como mención con un salto, y el texto entero va al final en «Tus lecturas», antes de los newsletters completos. Cada edición y cada lectura arrancan en hoja nueva. En «Qué pasó» y «Para leer completo», los minutos y la fuente van en la misma línea que el título.
+- **Mail más liviano.** Markup más corto en los artículos y «Por fuente» muestra hasta 2 destacados que no estén ya en un tema, para no pasar el techo de 98 KB.
+- `tests/smoke.py` usa el formato nuevo y chequea que un `diario.json` viejo siga armándose.
+
 ## 1.0.1 · 2026-10-26
 
 Arreglos que salieron de una revisión de privacidad, instalación desde cero y legibilidad.

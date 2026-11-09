@@ -10,7 +10,7 @@ Te llega por mail, y si querés también como libro al Kindle. Trae:
 - **Una nota de opinión** sobre el tema más fuerte. Toma posición, no resume.
 - **Cómo te afecta**: lo que cambia para tu trabajo, tu país o tu familia, según tu perfil.
 - **Números de la semana**, cada uno con su fuente.
-- **Dónde las fuentes no coinciden**, qué mirar la semana que viene y qué leer completo.
+- **Qué pasó por temas** (con la lectura recomendada, otras posturas y, cuando de verdad cuentan algo distinto, en qué difieren), qué mirar la semana que viene y qué leer completo.
 - **Por fuente**: los destacados de cada newsletter, con link a la versión web.
 
 Todo link sale de un mail real: el modelo cita un id y un script lo cambia por la URL. Un id

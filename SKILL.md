@@ -3,7 +3,7 @@ name: diario-del-sabado
 description: >
   Cada sábado lee todos los newsletters de la semana del usuario (estén en la bandeja o archivados) y
   le manda por mail «El diario del sábado»: un HTML con lo que pasó por sección, una nota de opinión,
-  cómo lo afecta, números, dónde las fuentes no coinciden, qué mirar la semana que viene, qué leer
+  cómo lo afecta, números, qué mirar la semana que viene, qué leer
   completo y los destacados de cada fuente. Opcional: el mismo diario como libro EPUB al Kindle.
   La primera vez corre un kickoff que escanea el Gmail, detecta los newsletters que ya recibe y
   ofrece sumar los sugeridos del autor. Usalo con «armame el diario», «el diario del sábado»,
@@ -66,11 +66,15 @@ Corre **sábados** (sugerido 9:30). Cubre del sábado anterior 00:00 a la hora d
 4. **[LATENT · este hilo] Redactar.** Leer todos los `state/destilado/*.json`, `perfil.md` y `config.json`. Escribir `state/diario.json` con el esquema del docstring de `scripts/armar.py`:
    - **tapa**: una **mezcla de áreas**, no solo el tema más grande. `titulo` junta 2-3 cosas de áreas distintas, `bajada` nombra 5-6 y `panorama` es una lista de 4 párrafos cortos que empiezan con cada área de `config.panorama` en una palabra («Mundo.», «AI y ciencia.»). Es lo primero que se lee: tiene que dar el panorama completo.
    - **secciones_intro**: `{sección: 2 frases}`. Abre cada sección con qué tienen en común sus hechos y qué pesa más. Una sola noticia = 1 frase corta.
-   - **lo_que_paso**: 12 a 20 hechos **agrupados por sección** (campo `seccion`), usando los nombres de `config.secciones` en ese orden. Solo las que tengan material (2 a 5 hechos cada una). Si un tema fuerte no entra, se crea una sección nueva con nombre corto (va al final). Priorizar `importancia` 3 y lo que aparece en más de una fuente. 2 frases cada uno.
+   - **temas** (reemplaza a `lo_que_paso` y a `coinciden`): 12 a 20 **temas agrupados por sección** (campo `seccion`), usando los nombres de `config.secciones` en ese orden. Solo las que tengan material esa semana. Si un tema fuerte no entra, se crea una sección nueva con nombre corto (va al final). Un tema junta **todos los hechos de los destilados que hablan de lo mismo**, de cualquier fuente: primero se cruzan los destilados buscando el mismo hecho en varias fuentes, después se arma el tema. Priorizar `importancia` 3 y lo que aparece en más de una fuente. Cada tema:
+     - `titulo`: el tema en una línea. `resumen`: 2 frases con lo que pasó.
+     - `difieren` (opcional, solo con 2+ fuentes): va **solo si de verdad cuentan algo distinto** (un dato, una cifra, una postura), nombrando a cada una. Si no difieren, el campo se omite: nunca escribir relleno tipo «no se contradicen», «llegaron en días distintos» ni «miran otra cosa». Sin el campo, la parte no se imprime. Todo dato de `difieren` se verifica contra `state/fuentes/<slug>.txt`.
+     - `articulos`: el **primero es el recomendado** (la versión más completa; si llegaron en días distintos, la más nueva); el resto son «otras posturas». Cada uno `{titulo, fuente, link}`, con `titulo` escrito en español diciendo **qué ángulo trae ese artículo** (no el asunto del mail).
+     - Un tema de una sola fuente lleva un artículo y sin `difieren`: sale con el título como link, minutos y fuente al lado.
+     - Un `diario.json` viejo con `lo_que_paso` se arma igual (un tema por hecho).
    - **opinion**: 250 a 350 palabras sobre el tema más fuerte. Una tesis clara, con disidencia si hace falta. No es un resumen: es un argumento. Tono de columnista.
    - **como_te_afecta**: 3-4 puntos según `perfil.md`. Concreto: qué cambia para el lector en cada frente. Sin consejos de inversión.
    - **numeros**: 4 a 6 cifras **copiadas** del campo `cifras` de los destilados, cada una con `fuente` y `link`.
-   - **coinciden**: un tema que dos o más fuentes cuentan distinto. Si ninguna se pisa, un tema que solo una fuente vio.
    - **proximos**: lo que viene en el mundo (nunca la agenda personal), de los `proximos` de los destilados, ordenado por fecha.
    - **leer_completo**: 3 piezas de los `largas`. Preferir ids `:web` (dan los minutos de lectura).
    - **Links**: solo ids que aparezcan en los destilados. Nunca una URL.
@@ -91,7 +95,7 @@ Corre **sábados** (sugerido 9:30). Cubre del sábado anterior 00:00 a la hora d
    **Solo si salió con `--enviar`**: agregar una línea `YYYY-MM-DD` a `state/enviados.txt` (un borrador no cuenta: si no, bloquearía el envío real de ese día).
    Recién con el mail enviado OK: `python3 "$SKILL/scripts/lecturas.py" consumir` (si el mail falló, no correrlo: las lecturas quedan para el sábado siguiente).
 
-6b. **[DET] Kindle (solo si `config.kindle` tiene una dirección).** `python3 "$SKILL/scripts/kindle.py"` arma el EPUB e imprime el título exacto. Después:
+6b. **[DET] Kindle (solo si `config.kindle` tiene una dirección).** `python3 "$SKILL/scripts/kindle.py"` arma el EPUB e imprime el título exacto. Orden del libro: portada · índice nativo del lector (el libro abre ahí) · números · tapa · lecturas destacadas (si hay: solo la mención, con salto al texto) · opinión · qué pasó (por sección, con intro; por temas con resumen, en qué difieren, recomendado y otras posturas; cada artículo con título · minutos · fuente en la misma línea) · cómo te afecta · próximos · leer completo (igual: título · minutos · fuente) · tus lecturas (el texto entero de cada lectura destacada, cada una en hoja nueva) · los newsletters completos (cada edición arranca en hoja nueva). Después:
    ```bash
    echo "<título>." > "$DIARIO_HOME/state/kindle-body.txt"
    python3 "$SKILL/scripts/mandar.py" --to "<config.kindle>" --subject "<título>" \
@@ -109,18 +113,18 @@ El mail y el libro llevan el mismo contenido, en este orden:
 | # | Parte | Mail (HTML) | Libro (EPUB) |
 |---|---|---|---|
 | 1 | Índice | línea «En este número» | el índice nativo del lector; el libro abre ahí |
-| 1b | Lecturas destacadas (si hay) | caja «Lo que guardaste» | capítulo con el texto entero |
+| 1b | Lecturas destacadas (si hay) | caja «Lo que guardaste»: título linkeado, resumen, autor · fecha · min | solo la mención (título que salta al texto, resumen, meta). El texto entero va en «Tus lecturas» |
 | 2 | Tapa | titular + bajada + 4 párrafos de panorama | igual, va después de los números |
 | 3 | Números de la semana | grilla de cifras con fuente y link | igual, va primero |
 | 4 | Opinión | 250-350 palabras | igual |
-| 5 | Qué pasó | una parte por sección, con intro de 2 frases | igual |
+| 5 | Qué pasó | una parte por sección, con intro de 2 frases y temas: título, resumen, «En qué difieren» (solo si 2+ fuentes cuentan algo distinto), Recomendado y Otras posturas. Cada artículo: título · minutos · fuente en la misma línea | igual |
 | 6 | Cómo te afecta | 3-4 puntos por frente | igual |
-| 7 | Dónde coinciden y dónde no | tema + versiones por fuente | igual |
-| 8 | Qué mirar en las próximas semanas | fechas del mundo | igual |
-| 9 | Para leer completo | 3 piezas con minutos | igual |
-| 10 | Por fuente | destacados + versiones web | los newsletters enteros, sin boilerplate |
+| 7 | Qué mirar en las próximas semanas | fechas del mundo | igual |
+| 8 | Para leer completo | 3 piezas, con título · minutos · fuente | igual |
+| 8b | Tus lecturas (si hay) | — | el texto entero de cada lectura destacada, cada una en hoja nueva |
+| 9 | Por fuente | hasta 2 destacados por fuente que no estén ya en un tema, y versiones web | los newsletters enteros, cada edición en hoja nueva, sin boilerplate |
 
-Reglas: un solo link por hecho (el titular). El libro va sin emojis en los títulos (`kindle.py --con-emoji` los pone). Título del libro: «Newsletter {primera…quinta} semana de {mes}».
+Reglas: un solo link por artículo (el titular). El libro va sin emojis en los títulos (`kindle.py --con-emoji` los pone). Título del libro: «Newsletter {primera…quinta} semana de {mes}».
 
 ## Success metrics
 
@@ -129,12 +133,14 @@ Reglas: un solo link por hecho (el titular). El libro va sin emojis en los títu
 - Cada número tiene fuente y link.
 - La opinión toma posición y tiene entre 250 y 350 palabras.
 - «Cómo te afecta» nombra un frente real de `perfil.md` en cada punto.
+- Todo hecho que contaron 2+ fuentes está en UN tema, con todos sus artículos; `difieren` va solo si cuentan algo distinto de verdad.
+- Cada sección con 2+ temas trae `secciones_intro`.
 
 ## Gotchas
 
 - **Muchos newsletters se archivan solos.** `juntar.py` busca por remitente sin filtro de carpeta. No agregar `in:inbox`.
 - **Algunos (NYT) mandan un text/plain de 2 líneas.** `juntar.py` usa el texto del HTML cuando es más largo.
-- **El mail no puede pasar los ~100 KB** o Gmail lo corta. `juntar.py` desenvuelve los links de tracking y `armar.py` avisa arriba de 98 KB: si pasa, recortar destacados de «Por fuente».
+- **El mail no puede pasar los ~100 KB** o Gmail lo corta. `juntar.py` desenvuelve los links de tracking y `armar.py` avisa arriba de 98 KB: si pasa, recortar destacados de «Por fuente» (ya salen sin los que repiten un tema) o sacar otras posturas de los temas de menor peso.
 - **Hay newsletters sin link de «ver en el navegador»** (ej: Cenital). Sus ediciones linkean al hilo de Gmail, marcado «(Gmail)».
 - **Un medio puede mandar promos desde el mismo remitente.** Se filtran con `excluir_asunto` (regex) en `fuentes.json`.
 - **Haiku no cita textual:** el diario parafrasea. Las cifras sí se copian, y el prompt exige que estén en el texto.

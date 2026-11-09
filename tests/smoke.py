@@ -50,18 +50,30 @@ DIARIO = {
              'panorama': ['Mundo. La cumbre cerró sin acuerdo.', 'AI y ciencia. Un modelo abierto lidera.',
                           'Negocios. Bajan los precios de API.', 'Ideas. Semana tranquila.']},
     'secciones_intro': {'Internacional': 'Una semana de frenos.', 'AI': 'Lo abierto empuja.'},
-    'lo_que_paso': [
-        {'seccion': 'Internacional', 'titulo': 'La cumbre del clima cierra sin acuerdo', 'texto': 'No hubo metas nuevas. Vuelve en noviembre.', 'fuente': 'mundo', 'link': 'mundo:1:1'},
-        {'seccion': 'AI', 'titulo': 'Un modelo abierto lidera dos pruebas', 'texto': 'Supera a los cerrados. Baja precios.', 'fuente': 'techie', 'link': 'techie:1:1'},
-        {'seccion': 'AI', 'titulo': 'Un id inventado no se publica', 'texto': 'Este link no existe.', 'fuente': 'techie', 'link': 'techie:9:9'},
+    'temas': [
+        {'seccion': 'Internacional', 'titulo': 'La cumbre del clima cierra sin acuerdo',
+         'resumen': 'No hubo metas nuevas. Vuelve en noviembre.',
+         'difieren': 'Diario Mundo habla de fracaso; Techie Weekly lo ve como un paso hacia lo que viene.',
+         'articulos': [{'titulo': 'La cumbre, en detalle', 'fuente': 'mundo', 'link': 'mundo:1:1'},
+                       {'titulo': 'Lo que cambia para el sector', 'fuente': 'techie', 'link': 'techie:1:1'}]},
+        {'seccion': 'AI', 'titulo': 'Un modelo abierto lidera dos pruebas', 'resumen': 'Supera a los cerrados. Baja precios.',
+         'articulos': [{'titulo': 'Un modelo abierto lidera dos pruebas', 'fuente': 'techie', 'link': 'techie:1:1'}]},
+        {'seccion': 'AI', 'titulo': 'Un id inventado no se publica', 'resumen': 'Este link no existe.',
+         'articulos': [{'titulo': 'Un id inventado no se publica', 'fuente': 'techie', 'link': 'techie:9:9'}]},
     ],
     'opinion': {'titulo': 'Lo abierto gana por precio', 'parrafos': ['Párrafo uno.', 'Párrafo dos.']},
     'como_te_afecta': [{'frente': 'Trabajo', 'texto': 'Tus costos de API pueden bajar.'}],
     'numeros': [{'cifra': '92%', 'que': 'puntaje del modelo abierto', 'fuente': 'techie', 'link': 'techie:1:1'}],
-    'coinciden': {'tema': 'La cumbre', 'texto': 'Solo una fuente la cubrió.', 'versiones': [{'fuente': 'mundo', 'dice': 'Fracasó.', 'link': 'mundo:1:1'}]},
     'proximos': [{'cuando': 'mar 3/11', 'que': 'vuelve la negociación', 'fuente': 'mundo', 'link': 'mundo:1:web'}],
     'leer_completo': [{'titulo': 'La cumbre, en detalle', 'por_que': 'explica quién frenó', 'fuente': 'mundo', 'link': 'mundo:1:web'}],
 }
+
+
+# Formato viejo (hechos sueltos): un diario.json así tiene que seguir armándose
+VIEJO = {k: v for k, v in DIARIO.items() if k != 'temas'}
+VIEJO['lo_que_paso'] = [
+    {'seccion': 'Internacional', 'titulo': 'La cumbre del clima cierra sin acuerdo', 'texto': 'No hubo metas nuevas.', 'fuente': 'mundo', 'link': 'mundo:1:1'},
+    {'seccion': 'AI', 'titulo': 'Un modelo abierto lidera dos pruebas', 'texto': 'Supera a los cerrados.', 'fuente': 'techie', 'link': 'techie:1:1'}]
 
 
 def correr(script, home, *args):
@@ -99,6 +111,14 @@ def main():
             fallas.append('el HTML no trae la fuente o el link real')
         if html.exists() and 'techie:9:9' in html.read_text():
             fallas.append('el id inventado llegó al HTML')
+        if html.exists():
+            h = html.read_text()
+            if h.count('En qué difieren') != 1:
+                fallas.append('«En qué difieren» debía salir una sola vez (solo el tema con difieren)')
+            if 'RECOMENDADO' not in h or 'OTRAS POSTURAS' not in h:
+                fallas.append('el tema con 2 artículos debía traer Recomendado y Otras posturas')
+            if 'Dónde coinciden' in h:
+                fallas.append('«Dónde coinciden» ya no debería estar en el mail')
 
         if shutil.which('pandoc'):
             code, out, err = correr('kindle.py', home, '2026-10-24')
@@ -116,6 +136,19 @@ def main():
                     shutil.copy(epub, guardar)
         else:
             print('· pandoc no está: salteo el EPUB')
+
+        # Un diario.json viejo (lo_que_paso) se arma igual, un tema por hecho
+        (home / 'state' / 'diario.json').write_text(json.dumps(VIEJO))
+        code, out, err = correr('armar.py', home, '--fecha', '2026-10-25')
+        viejo = home / 'ediciones' / '2026-10-25.html'
+        if code != 0 or not viejo.exists() or 'Un modelo abierto lidera dos pruebas' not in viejo.read_text():
+            fallas.append(f'un diario.json viejo con lo_que_paso no se arma: code={code} {out[-200:]} {err[-300:]}')
+        elif 'En qué difieren' in viejo.read_text():
+            fallas.append('el formato viejo no debería traer «En qué difieren»')
+        if shutil.which('pandoc'):
+            code, out, err = correr('kindle.py', home, '2026-10-25')
+            if code != 0:
+                fallas.append(f'kindle.py no arma el formato viejo: {err[-300:]}')
         if guardar and html.exists():
             guardar.mkdir(parents=True, exist_ok=True)
             shutil.copy(html, guardar)

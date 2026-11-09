@@ -8,12 +8,13 @@ controla el orden y el índice.
 
 Orden del libro (sin emojis en títulos, fuentes ordenadas por categoría pero sin subgrupos):
   Portada (imagen) · Índice nativo del Kindle (nav/NCX; el libro abre acá, no hay índice HTML)
-  · Números de la semana · Tapa (intro) · Lecturas destacadas (si hay) · Opinión
-  · Qué pasó (una parte por sección: intro + resumen de cada hecho)
-  · Cómo te afecta · Dónde coinciden · Qué mirar · Para leer completo
+  · Números de la semana · Tapa (intro) · Lecturas destacadas (si hay: solo la mención) · Opinión
+  · Qué pasó (una parte por sección: intro + temas con resumen, en qué difieren, recomendado y otras posturas)
+  · Cómo te afecta · Qué mirar · Para leer completo
+  · Tus lecturas (el texto entero de cada lectura destacada, si hay)
   · Los newsletters completos (partes: Noticias / Tech y AI / Negocios e ideas
     → cada fuente con sus destacados → cada edición con su texto entero, sin el boilerplate del
-    mail (header, sponsors, pie) y con un separador con la fuente arriba de cada título.
+    mail (header, sponsors, pie), cada edición en hoja nueva, con un separador con la fuente arriba.
     TLDR sale como titular en caso normal + resumen, sin links)
 
 Cada titular salta al newsletter de donde salió (las URLs del mail se
@@ -64,6 +65,11 @@ a { color: inherit; }
 .item { font-weight: bold; margin: 1em 0 .1em; }
 hr { border: 0; border-top: 3px double #000; margin: 2.2em 0 .6em; }
 .fuente { font-size: .75em; text-transform: uppercase; letter-spacing: .1em; margin: 0 0 .2em; }
+.meta { font-weight: normal; font-size: .8em; color: #555; }
+.difieren { border-left: 2px solid #000; padding-left: .6em; }
+.etiqueta { font-size: .68em; text-transform: uppercase; letter-spacing: .1em; margin: .6em 0 .2em; }
+.etiqueta.reco { font-weight: bold; color: #9c2b1f; }
+.hoja { page-break-before: always; break-before: page; border-top: 3px double #000; padding-top: .5em; }
 """
 
 # Los Kindle e-ink no tienen fuente de emoji. El iPad sí: los títulos los llevan.
@@ -111,11 +117,24 @@ class Libro:
         t = f'<b>{texto}</b>' if negrita else texto
         return f'<a href="#{an}">{t}</a>' if an else t
 
+    def minutos(self, lid):
+        """Minutos de la edición a la que salta el link (los ids son slug:n:…)."""
+        partes = str(lid or '').strip().split(':')
+        return self.min.get(f'{partes[0]}:{partes[1]}:web') if len(partes) >= 2 else None
+
+    def meta(self, lid, fuente):
+        """Minutos y fuente para ir al lado del título, sin negrita ni subrayado."""
+        mins = self.minutos(lid)
+        txt = ' · '.join(t for t in (f'{mins} min' if mins else None,
+                                     limpio(self.nombre.get(fuente, fuente))) if t)
+        return f' <span class="meta">· {txt}</span>' if txt else ''
+
 
 def seccion_de_semana(L: Libro):
-    """Agrupa lo_que_paso por sección con el mismo orden que el mail."""
+    """Agrupa los temas por sección con el mismo orden que el mail."""
+    from armar import temas_de
     grupos = {}
-    for it in L.diario.get('lo_que_paso', []):
+    for it in temas_de(L.diario):
         grupos.setdefault((it.get('seccion') or 'Otros').strip(), []).append(it)
     claves = sorted(grupos, key=lambda k: (ORDEN_SECCIONES.index(k) if k in ORDEN_SECCIONES
                                            else len(ORDEN_SECCIONES), list(grupos).index(k)))
@@ -345,19 +364,17 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
                        for x in tapa.get('panorama', [])) +
              f'<p><small>{n_ed} newsletters de {n_fuentes} fuentes · {rango}</small></p>')
 
-    # --- Lecturas destacadas: los links que guardaste, con el texto entero adentro
+    # --- Lecturas destacadas: acá solo la mención (título, meta, resumen) con salto al texto entero,
+    # que va al final, justo antes de los newsletters completos
+    def meta_lectura(x):
+        return ' · '.join(t for t in (x.get('autor'), x.get('publicado'),
+                                      f'~{x["minutos"]} min' if x.get('minutos') else None) if t)
     if lects:
         lp = [f'<h1 id="lecturas">{L.emo("⭐")}Lecturas destacadas</h1>',
-              '<p><em>Lo que guardaste esta semana para leer acá.</em></p>']
+              '<p><em>Lo que guardaste esta semana. El texto entero está al final, antes de los newsletters.</em></p>']
         for x in lects:
-            meta = ' · '.join(t for t in (x.get('autor'), x.get('publicado'),
-                                          f'~{x["minutos"]} min' if x.get('minutos') else None) if t)
-            arch = BASE / 'state' / 'completo' / f'lectura-{x["n"]}.txt'
-            cuerpo = texto_a_html(arch.read_text(), x.get('titulo') or '') if arch.exists() else \
-                f'<p>(no se pudo bajar el texto: {esc(x.get("url"))})</p>'
-            lp.append(f'<h2 id="lectura-{x["n"]}">{limpio(x.get("titulo") or x.get("url"))}</h2>'
-                      f'<p><small>{limpio(meta)}</small></p><p><em>{limpio(x.get("resumen"))}</em></p>'
-                      f'{cuerpo}<p><small>{esc(x.get("url"))}</small></p>')
+            lp.append(f'<p><strong><a href="#lectura-{x["n"]}">{limpio(x.get("titulo") or x.get("url"))}</a></strong></p>'
+                      f'<p>{limpio(x.get("resumen"))} <small>{limpio(meta_lectura(x))}</small></p>')
         h.append('\n'.join(lp))
 
     # --- Opinión
@@ -367,7 +384,8 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
                  + ''.join(f'<p>{limpio(x)}</p>' for x in op['parrafos'])
                  + '<p><small>Opinión de Claude, escrita a partir de tus newsletters. Discutila.</small></p>')
 
-    # --- Qué pasó: una parte por sección (intro + hechos)
+    # --- Qué pasó: una parte por sección (intro + temas). Cada tema: resumen, en qué difieren,
+    # recomendado y otras posturas (reemplaza a «Dónde coinciden»)
     if claves:
         partes = ['<h1 id="paso">Qué pasó</h1>']
         intros = diario.get('secciones_intro') or {}
@@ -375,11 +393,24 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
             partes.append(f'<h2 id="{slug_seccion(k)}">{L.emo(EMOJI_SECCION.get(k, "📰"))}{esc(k)}</h2>')
             if intros.get(k):
                 partes.append(f'<p><em>{limpio(intros[k])}</em></p>')
-            for it in grupos[k]:
-                partes.append(
-                    f'<p><strong>{L.a(it.get("link"), limpio(it.get("titulo")))}</strong></p>'
-                    f'<p>{limpio(it.get("texto"))}</p>'
-                    f'<p><small>{limpio(L.nombre.get(it.get("fuente"), it.get("fuente")))}</small></p>')
+            for t in grupos[k]:
+                arts = t.get('articulos') or []
+                if len(arts) == 1 and not t.get('difieren'):
+                    # Una sola fuente: el título del tema es el link, con minutos y fuente al lado
+                    ar = arts[0]
+                    partes.append(f'<h4>{L.a(ar.get("link"), limpio(t.get("titulo")))}'
+                                  f'{L.meta(ar.get("link"), ar.get("fuente"))}</h4><p>{limpio(t.get("resumen"))}</p>')
+                    continue
+                partes.append(f'<h4>{limpio(t.get("titulo"))}</h4><p>{limpio(t.get("resumen"))}</p>')
+                if t.get('difieren') and len(arts) > 1:
+                    partes.append(f'<div class="difieren"><p><b>En qué difieren.</b> {limpio(t["difieren"])}</p></div>')
+                for j, ar in enumerate(arts):
+                    if j < 2:
+                        partes.append(f'<div class="etiqueta{" reco" if j == 0 else ""}">'
+                                      f'{"Recomendado" if j == 0 else "Otras posturas"}</div>')
+                    titulo = L.a(ar.get('link'), limpio(ar.get('titulo')))
+                    partes.append(f'<p>{"<strong>" + titulo + "</strong>" if j == 0 else titulo}'
+                                  f'{L.meta(ar.get("link"), ar.get("fuente"))}</p>')
         h.append('\n'.join(partes))
 
     # --- Cómo te afecta
@@ -387,14 +418,6 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
         h.append(f'<h1 id="afecta">{L.emo("🎯")}Cómo te afecta</h1>' + ''.join(
             f'<p><b>{limpio(x.get("frente"))}.</b> {limpio(x.get("texto"))}</p>'
             for x in diario['como_te_afecta']))
-
-    # --- Dónde coinciden
-    co = diario.get('coinciden') or {}
-    if co.get('versiones'):
-        h.append(f'<h1 id="coinciden">{L.emo("⚖️")}Dónde coinciden y dónde no</h1>'
-                 f'<p><strong>{limpio(co.get("tema"))}</strong></p><p>{limpio(co.get("texto"))}</p>'
-                 + ''.join(f'<p><b>{limpio(L.nombre.get(v.get("fuente"), v.get("fuente")))}.</b> '
-                           f'{L.a(v.get("link"), limpio(v.get("dice")))}</p>' for v in co['versiones']))
 
     # --- Próximos
     if diario.get('proximos'):
@@ -407,11 +430,22 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
     if diario.get('leer_completo'):
         items = []
         for x in diario['leer_completo']:
-            mins = L.min.get((x.get('link') or '').strip())
-            meta = limpio(L.nombre.get(x.get('fuente'), x.get('fuente'))) + (f' · {mins} min' if mins else '')
-            items.append(f'<p><strong>{L.a(x.get("link"), limpio(x.get("titulo")))}</strong></p>'
-                         f'<p>{limpio(x.get("por_que"))} <small>{meta}</small></p>')
+            items.append(f'<p><strong>{L.a(x.get("link"), limpio(x.get("titulo")))}</strong>'
+                         f'{L.meta(x.get("link"), x.get("fuente"))}</p>'
+                         f'<p>{limpio(x.get("por_que"))}</p>')
         h.append(f'<h1 id="leer">{L.emo("📖")}Para leer completo</h1>' + ''.join(items))
+
+    # --- Las lecturas enteras: el texto de cada lectura destacada, antes de los newsletters
+    if lects:
+        lp = [f'<h1 id="lecturas-completas">{L.emo("⭐")}Tus lecturas</h1>']
+        for x in lects:
+            arch = BASE / 'state' / 'completo' / f'lectura-{x["n"]}.txt'
+            cuerpo = texto_a_html(arch.read_text(), x.get('titulo') or '') if arch.exists() else \
+                f'<p>(no se pudo bajar el texto: {esc(x.get("url"))})</p>'
+            lp.append(f'<div class="fuente hoja">Lectura destacada</div><h2 id="lectura-{x["n"]}">{limpio(x.get("titulo") or x.get("url"))}</h2>'
+                      f'<p><small>{limpio(meta_lectura(x))}</small></p><p><em>{limpio(x.get("resumen"))}</em></p>'
+                      f'{cuerpo}<p><small>{esc(x.get("url"))}</small></p>')
+        h.append('\n'.join(lp))
 
     # --- Los newsletters completos: parte > fuente > edición
     ap = ['<h1 id="completos">Los newsletters completos</h1>',
@@ -430,8 +464,9 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
             cuerpo = ((f['slug'].startswith('tldr') and tldr_a_html(texto)) or texto_a_html(texto, ed['asunto'])
                       ) if texto else '<p>(sin texto guardado)</p>'
             fecha = ' '.join(ed['fecha'].split()[:4])
-            # Separador entre posteos: raya + fuente arriba del título, para saber siempre dónde estás
-            ap.append(f'<hr/><div class="fuente">{esc(f["nombre"])}</div>'
+            # Cada edición arranca en hoja nueva, con raya + fuente arriba.
+            # El salto va en la etiqueta y no en un div que envuelva el h3: pandoc no indexa títulos adentro de un div
+            ap.append(f'<div class="fuente hoja">{esc(f["nombre"])}</div>'
                       f'<h3 id="ed-{f["slug"]}-{ed["n"]}">{limpio(ed["asunto"])}</h3>'
                       f'<p><small>{limpio(fecha)} · ~{ed["minutos"]} min</small></p>{cuerpo}')
     h.append('\n'.join(ap))

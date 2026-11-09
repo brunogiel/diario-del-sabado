@@ -21,16 +21,19 @@ Esquema de state/diario.json:
 {
   "tapa": {"titulo": "...", "bajada": "...", "panorama": ["Mundo. ...", "AI y ciencia. ...", "Negocios. ...", "Ideas. ..."]},
   "secciones_intro": {"Internacional": "2 frases: qué tiene en común la sección esta semana y qué pesa más"},
-  "lo_que_paso": [{"seccion": "Internacional", "titulo": "...", "texto": "...", "fuente": "nyt", "link": "nyt:2:5"}],
+  "temas": [{"seccion": "Internacional", "titulo": "...", "resumen": "2 frases",
+             "difieren": "opcional: qué cuenta distinto cada fuente (solo si 2+ fuentes difieren de verdad; si no, omitir)",
+             "articulos": [{"titulo": "el ángulo de ese artículo, en español", "fuente": "nyt", "link": "nyt:2:5"}]}],
+             (articulos[0] = el recomendado; el resto = otras posturas)
   "opinion": {"titulo": "...", "parrafos": ["...", "..."]},
   "como_te_afecta": [{"frente": "Trabajo", "texto": "..."}],
   "numeros": [{"cifra": "3,1%", "que": "...", "fuente": "cenital", "link": "cenital:2:4"}],
-  "coinciden": {"tema": "...", "texto": "...",
-                "versiones": [{"fuente": "nyt", "dice": "...", "link": "nyt:3:1"}]},
   "proximos": [{"cuando": "mar 14/10", "que": "...", "fuente": "intrigue", "link": "intrigue:2:3"}],
   "leer_completo": [{"titulo": "...", "por_que": "...", "fuente": "every", "link": "every:3:web"}]
 }
 Los destacados por fuente salen de state/destilado/<slug>.json (campo "destacados").
+«lo_que_paso» (hechos sueltos) y «coinciden» son el formato viejo: «Qué pasó» va por temas y cada tema
+trae sus diferencias. Un diario.json viejo con lo_que_paso se arma igual (un tema por hecho).
 
 Uso: armar.py [--fecha YYYY-MM-DD]
 Todas las rutas son relativas a DIARIO_HOME (ver comun.py).
@@ -53,7 +56,7 @@ TINTA, GRIS, LINEA, PAPEL, ACENTO, SUAVE = '#1b1b1b', '#5f5f5f', '#e4dfd5', '#fb
 # Orden y emoji de las secciones de noticias: salen de config.json. Una sección nueva va al final con 📰.
 ORDEN_SECCIONES, EMOJI_SECCION = secciones()
 EMOJI = {**EMOJI_SECCION,
-         'Cómo te afecta': '🎯', 'Opinión': '✍️', 'Números de la semana': '🔢', 'Dónde coinciden y dónde no': '⚖️',
+         'Cómo te afecta': '🎯', 'Opinión': '✍️', 'Números de la semana': '🔢',
          'Qué mirar en las próximas semanas': '📅', 'Para leer completo': '📖', 'Por fuente': '📬', 'Lecturas destacadas': '⭐'}
 
 
@@ -63,8 +66,8 @@ def con_emoji(titulo):
     return f'{EMOJI.get(titulo, "📰")} {titulo}'
 
 
-SERIF = "Georgia,'Times New Roman',serif"
-SANS = "-apple-system,'Segoe UI',Helvetica,Arial,sans-serif"
+SERIF = "Georgia,serif"   # fallbacks cortos: el mail tiene techo de 98 KB (Georgia está en Mac, iOS y Windows)
+SANS = "-apple-system,Helvetica,Arial,sans-serif"
 
 
 def e(t):
@@ -93,6 +96,20 @@ class Links:
         else:
             self.usados.add(lid)
         return u
+
+    def minutos(self, lid):
+        """Minutos de la edición a la que lleva el link (los ids son slug:n:…)."""
+        partes = str(lid or '').strip().split(':')
+        return self.min.get(f'{partes[0]}:{partes[1]}:web') if len(partes) >= 2 else None
+
+
+def temas_de(diario):
+    """«temas» del diario; un diario viejo con lo_que_paso pasa a un tema por hecho."""
+    if diario.get('temas'):
+        return diario['temas']
+    return [{'seccion': it.get('seccion'), 'titulo': it.get('titulo'), 'resumen': it.get('texto'),
+             'articulos': [{'titulo': it.get('titulo'), 'fuente': it.get('fuente'), 'link': it.get('link')}]}
+            for it in diario.get('lo_que_paso', [])]
 
 
 def a(url, texto, color=ACENTO):
@@ -188,14 +205,41 @@ def main():
     else:
         vacias.append('lecturas')
 
-    # 2. Lo que pasó, agrupado por sección temática (las secciones las elige la redacción)
+    # 2. Qué pasó, por sección y por tema: resumen, en qué difieren, recomendado y otras posturas
+    def etiqueta(t, color):
+        return (f'<div style="font:700 10px/1 Arial,sans-serif;letter-spacing:.14em;color:{color};margin:10px 0 6px;">'
+                f'{t.upper()}</div>')
+
+    def articulo(ar, donde, reco):
+        url = L(ar.get('link'), donde)
+        mins = L.minutos(ar.get('link'))
+        meta = ' · '.join(x for x in (f'{mins} min' if mins else None, nombre.get(ar.get('fuente'), ar.get('fuente'))) if x)
+        # Markup corto a propósito: con 30-40 artículos por semana, cada byte de estilo cuenta para el techo de 98 KB
+        tit = f'<a href="{e(url)}" style="color:{TINTA}">{e(ar.get("titulo"))}</a>' if url else e(ar.get('titulo'))
+        return (f'<p style="font:{700 if reco else 400} 16px/1.4 Georgia,serif;margin:0 0 6px;">{tit} '
+                f'<span style="font:12px Arial,sans-serif;color:{GRIS}">· {e(meta)}</span></p>')
+
     grupos = {}
-    for i, it in enumerate(diario.get('lo_que_paso', []), 1):
-        url = L(it.get('link'), f'lo_que_paso[{i}]')
-        grupos.setdefault((it.get('seccion') or 'Otros').strip(), []).append(
-            f'<div style="margin:0 0 18px;">{fuente_tag(it.get("fuente"))}'
-            f'<div style="font:700 18px/1.3 {SERIF};color:{TINTA};margin:4px 0 4px;">{a(url, it["titulo"], TINTA)}</div>'
-            + p(e(it.get('texto')), 15, TINTA, '0') + '</div>')
+    for i, t in enumerate(temas_de(diario), 1):
+        arts = t.get('articulos') or []
+        if len(arts) == 1 and not t.get('difieren'):
+            # Una sola fuente: el título del tema es el link, con minutos y fuente al lado (sin repetirlo abajo)
+            grupos.setdefault((t.get('seccion') or 'Otros').strip(), []).append(
+                f'<div style="margin:0 0 24px;">' + articulo(dict(arts[0], titulo=t.get('titulo')), f'temas[{i}].articulos[1]', True)
+                .replace('16px/1.4', '19px/1.3', 1) + p(e(t.get('resumen')), 15, TINTA, '0') + '</div>')
+            continue
+        cuerpo = (f'<div style="font:700 19px/1.3 {SERIF};color:{TINTA};margin:0 0 6px;">{e(t.get("titulo"))}</div>'
+                  + p(e(t.get('resumen')), 15, TINTA, '0 0 8px'))
+        if t.get('difieren') and len(arts) > 1:
+            cuerpo += (f'<div style="border-left:3px solid {TINTA};padding:0 0 0 12px;margin:0 0 4px;">'
+                       + p(f'<b>En qué difieren.</b> {e(t["difieren"])}', 15, TINTA, '0') + '</div>')
+        if arts:
+            cuerpo += etiqueta('Recomendado', ACENTO) + articulo(arts[0], f'temas[{i}].articulos[1]', True)
+        if len(arts) > 1:
+            cuerpo += etiqueta('Otras posturas', GRIS) + ''.join(
+                articulo(ar, f'temas[{i}].articulos[{j}]', False) for j, ar in enumerate(arts[1:], 2))
+        grupos.setdefault((t.get('seccion') or 'Otros').strip(), []).append(
+            f'<div style="margin:0 0 24px;">{cuerpo}</div>')
     secciones = sorted(grupos, key=lambda k: (ORDEN_SECCIONES.index(k) if k in ORDEN_SECCIONES
                                               else len(ORDEN_SECCIONES), list(grupos).index(k)))
     if secciones:
@@ -251,7 +295,7 @@ def main():
     partes = ([] if 'lecturas' in vacias else ['Lecturas destacadas'])
     partes += ([] if 'numeros' in vacias else ['Números de la semana'])
     partes += ([] if 'opinion' in vacias else ['Opinión']) + list(secciones if 'lo_que_paso' not in vacias else [])
-    partes += [t for t, k in (('Cómo te afecta', 'como_te_afecta'), ('Dónde coinciden y dónde no', 'coinciden'),
+    partes += [t for t, k in (('Cómo te afecta', 'como_te_afecta'),
                               ('Qué mirar en las próximas semanas', 'proximos'), ('Para leer completo', 'leer_completo')) if k not in vacias]
     partes.append('Por fuente')
     fila_indice = (f'<tr><td style="padding:14px 28px 0;font:400 13px/1.6 {SANS};color:{GRIS};">'
@@ -259,23 +303,7 @@ def main():
     # orden canónico (igual al EPUB): tapa, índice, números, opinión, qué pasó por sección, cómo te afecta, ...
     filas[idx_tras_tapa:idx_tras_tapa] = [fila_indice] + filas_lect + filas_nums + filas_op + filas_sec
 
-    # 6. Dónde coinciden y dónde no
-    co = diario.get('coinciden') or {}
-    if co.get('versiones'):
-        vs = []
-        for i, v in enumerate(co['versiones'], 1):
-            url = L(v.get('link'), f'coinciden[{i}]')
-            vs.append(f'<div style="border-left:3px solid {LINEA};padding:2px 0 2px 12px;margin:0 0 12px;">'
-                      f'{fuente_tag(v.get("fuente"))}'
-                      + p(e(v.get('dice')), 15, TINTA, '4px 0 2px') + (p(a(url, 'leer →'), 13, GRIS, '0') if url else '')
-                      + '</div>')
-        filas.append(seccion('Dónde coinciden y dónde no',
-                             f'<div style="font:700 17px/1.3 {SERIF};color:{TINTA};margin:0 0 8px;">{e(co.get("tema"))}</div>'
-                             + p(e(co.get('texto')), 15) + ''.join(vs)))
-    else:
-        vacias.append('coinciden')
-
-    # 7. Qué mirar en las próximas semanas (solo el mundo: la agenda personal no va acá)
+    # 6. Qué mirar en las próximas semanas (solo el mundo: la agenda personal no va acá)
     items = []
     for i, x in enumerate(diario.get('proximos', []), 1):
         url = L(x.get('link'), f'proximos[{i}]')
@@ -287,7 +315,7 @@ def main():
     else:
         vacias.append('proximos')
 
-    # 8. Para leer completo
+    # 7. Para leer completo
     items = []
     for i, x in enumerate(diario.get('leer_completo', []), 1):
         url = L(x.get('link'), f'leer_completo[{i}]')
@@ -302,7 +330,7 @@ def main():
     else:
         vacias.append('leer_completo')
 
-    # 9. Por fuente: ediciones con su versión web + destacados del destilado
+    # 8. Por fuente: ediciones con su versión web + destacados del destilado
     bloques = []
     orden = {'noticias': 0, 'tech-ai': 1, 'negocio': 2, 'ideas': 3}
     for f in sorted(con, key=lambda f: orden.get(f['tipo'], 9)):
@@ -310,7 +338,12 @@ def main():
             a(ed['web'] or ed['gmail'], f'{ed["asunto"][:70]}' + ('' if ed['web'] else ' (Gmail)'), GRIS)
             for ed in f['ediciones'])
         dest = []
-        for i, d in enumerate((destilado.get(f['slug']) or {}).get('destacados', [])[:3], 1):
+        # Hasta 2 destacados por fuente (eran 3), sin los que ya salen como artículo en «Qué pasó»:
+        # desde que va por temas, repetirlos solo suma peso al mail (techo de 98 KB)
+        ya = {str(ar.get('link') or '').strip() for t in temas_de(diario) for ar in t.get('articulos') or []}
+        frescos = [d for d in (destilado.get(f['slug']) or {}).get('destacados', [])
+                   if str(d.get('link') or '').strip() not in ya]
+        for i, d in enumerate(frescos[:2], 1):
             url = L(d.get('link'), f'destacados.{f["slug"]}[{i}]')
             dest.append(f'<li style="margin:0 0 6px;font:400 14px/1.5 {SANS};color:{TINTA};">'
                         f'<b>{a(url, d.get("titulo"), TINTA)}</b>. {e(d.get("linea"))}</li>')
@@ -323,7 +356,7 @@ def main():
     if bloques:
         filas.append(seccion('Por fuente', ''.join(bloques), 'Todo lo que llegó'))
 
-    # 10. Pie
+    # 9. Pie
     pie = f'Fuentes leídas: {", ".join(f["nombre"] for f in con)}.'
     if sin:
         pie += f' Sin ediciones esta semana: {", ".join(f["nombre"] for f in sin)}.'
