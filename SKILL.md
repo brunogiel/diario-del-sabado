@@ -43,7 +43,8 @@ y listo. El sábado sale en «Lecturas destacadas».
 | `SKILL/prompts/destilar.md` | El prompt del paso 3 (un Haiku por fuente) |
 | `SKILL/scripts/juntar.py` | Paso 2 [DET]: Gmail → `state/semana.json` + `state/fuentes/<slug>.txt` + `state/completo/<slug>-<n>.txt` |
 | `SKILL/scripts/armar.py` | Paso 5 [DET]: JSON → `ediciones/YYYY-MM-DD.html` + verificación de links |
-| `SKILL/scripts/kindle.py` | Paso 6b [DET]: arma el EPUB desde los datos → `ediciones/kindle/<título>.epub` |
+| `SKILL/scripts/kindle.py` | Paso 6b [DET]: arma el EPUB desde los datos → `ediciones/kindle/<título>.epub` y chequea su estructura |
+| `SKILL/scripts/ciencia.py` | Paso 4b [DET, opcional]: baja las notas de «Ciencia y avances». Apagado por defecto (`config.ciencia.activa`) |
 | `SKILL/scripts/mandar.py` | Pasos 6 y 6b [DET]: manda con `gws` y confirma que quedó en SENT |
 | `SKILL/scripts/escanear.py` | Kickoff [DET]: detecta los newsletters que ya te llegan |
 
@@ -72,16 +73,20 @@ Corre **sábados** (sugerido 9:30). Cubre del sábado anterior 00:00 a la hora d
      - `articulos`: el **primero es el recomendado** (la versión más completa; si llegaron en días distintos, la más nueva); el resto son «otras posturas». Cada uno `{titulo, fuente, link}`, con `titulo` escrito en español diciendo **qué ángulo trae ese artículo** (no el asunto del mail).
      - Un tema de una sola fuente lleva un artículo y sin `difieren`: sale con el título como link, minutos y fuente al lado.
      - Un `diario.json` viejo con `lo_que_paso` se arma igual (un tema por hecho).
+     - `ancla` (opcional, por artículo): 3 a 10 palabras copiadas **literal** del texto de esa edición (`state/completo/<slug>-<n>.txt`) donde se habla del tema. El título del artículo lleva a ese párrafo. Sin `ancla` se usa el texto del link citado; un id `:web` sin `ancla` lleva a la edición entera.
    - **opinion**: 250 a 350 palabras sobre el tema más fuerte. Una tesis clara, con disidencia si hace falta. No es un resumen: es un argumento. Tono de columnista.
    - **como_te_afecta**: 3-4 puntos según `perfil.md`. Concreto: qué cambia para el lector en cada frente. Sin consejos de inversión.
    - **numeros**: 4 a 6 cifras **copiadas** del campo `cifras` de los destilados, cada una con `fuente` y `link`.
    - **proximos**: lo que viene en el mundo (nunca la agenda personal), de los `proximos` de los destilados, ordenado por fecha.
    - **leer_completo**: 3 piezas de los `largas`. Preferir ids `:web` (dan los minutos de lectura).
+   - **ciencia** (solo si `config.ciencia.activa`): hasta 6 notas con evidencia (paper, ensayo, prueba hecha), la mejor primero, de los links de los destilados y de `config.ciencia.temas` si hay. Cada una `{link, fuente, titulo, resumen, por_que, evidencia}`. Si la sección está apagada, no escribir el campo.
    - **Links**: solo ids que aparezcan en los destilados. Nunca una URL.
    - Idioma de `config.idioma` (default español), frases cortas.
    - **Verificar antes de escribir**: todo hecho que va a la tapa, la opinión o los números se chequea contra `state/fuentes/<slug>.txt`. Haiku a veces deforma hechos (ver Gotchas).
 
-5. **[DET] Armar y verificar.** `python3 "$SKILL/scripts/armar.py"`. Si sale con código 1, hay ids inexistentes en `state/verificacion.json`: corregirlos en `diario.json` con un id real del destilado y volver a correr. Máximo 2 vueltas; si persisten, el ítem sale sin link (armar.py ya lo hace) y se anota.
+4b. **[DET] Ciencia (solo si `config.ciencia.activa`).** `python3 "$SKILL/scripts/ciencia.py" bajar` baja el texto de las notas de `diario.json["ciencia"]` y deja `state/ciencia_semana.json`. Las que tienen muro salen con resumen y link, sin texto en el libro. Con la sección apagada el script no hace nada.
+
+5. **[DET] Armar y verificar.** `python3 "$SKILL/scripts/armar.py"`. Si el mail pasa los 98 KB, `armar.py` se achica solo (menos destacados en «Por fuente», después «fuente ↗» solo en los artículos que entran) y lo anota en `recortes` de `verificacion.json`. Si sale con código 1, hay ids inexistentes en `state/verificacion.json`: corregirlos en `diario.json` con un id real del destilado y volver a correr. Máximo 2 vueltas; si persisten, el ítem sale sin link (armar.py ya lo hace) y se anota.
 
 6. **[DET] Mandar.**
    ```bash
@@ -117,14 +122,15 @@ El mail y el libro llevan el mismo contenido, en este orden:
 | 2 | Tapa | titular + bajada + 4 párrafos de panorama | igual, va después de los números |
 | 3 | Números de la semana | grilla de cifras con fuente y link | igual, va primero |
 | 4 | Opinión | 250-350 palabras | igual |
-| 5 | Qué pasó | una parte por sección, con intro de 2 frases y temas: título, resumen, «En qué difieren» (solo si 2+ fuentes cuentan algo distinto), Recomendado y Otras posturas. Cada artículo: título · minutos · fuente en la misma línea | igual |
+| 5 | Qué pasó | una parte por sección, con intro de 2 frases y temas: título, resumen, «En qué difieren» (solo si 2+ fuentes cuentan algo distinto), Recomendado y Otras posturas. Cada artículo: título (lleva al párrafo del newsletter) · minutos · fuente · «fuente ↗» (la nota citada) | igual, el título salta al párrafo dentro del libro |
+| 5b | Ciencia y avances (opcional, apagada por defecto) | hasta 3 notas con evidencia: título linkeado, resumen, por qué importa | resumen con salto al texto entero, que va en «Ciencia: las notas enteras» |
 | 6 | Cómo te afecta | 3-4 puntos por frente | igual |
 | 7 | Qué mirar en las próximas semanas | fechas del mundo | igual |
 | 8 | Para leer completo | 3 piezas, con título · minutos · fuente | igual |
 | 8b | Tus lecturas (si hay) | — | el texto entero de cada lectura destacada, cada una en hoja nueva |
 | 9 | Por fuente | hasta 2 destacados por fuente que no estén ya en un tema, y versiones web | los newsletters enteros, cada edición en hoja nueva, sin boilerplate |
 
-Reglas: un solo link por artículo (el titular). El libro va sin emojis en los títulos (`kindle.py --con-emoji` los pone). Título del libro: «Newsletter {primera…quinta} semana de {mes}».
+Reglas: el titular lleva al párrafo del newsletter y la nota citada va aparte como «fuente ↗». El libro va sin emojis en los títulos (`kindle.py --con-emoji` los pone). Título del libro: «Newsletter {día} de {mes} de {año}», con la fecha de la edición.
 
 ## Success metrics
 
@@ -135,6 +141,7 @@ Reglas: un solo link por artículo (el titular). El libro va sin emojis en los t
 - «Cómo te afecta» nombra un frente real de `perfil.md` en cada punto.
 - Todo hecho que contaron 2+ fuentes está en UN tema, con todos sus artículos; `difieren` va solo si cuentan algo distinto de verdad.
 - Cada sección con 2+ temas trae `secciones_intro`.
+- El EPUB pasa `validar_epub` (`problemas_epub` vacío en lo que imprime `kindle.py`).
 
 ## Gotchas
 
@@ -146,8 +153,12 @@ Reglas: un solo link por artículo (el titular). El libro va sin emojis en los t
 - **Haiku no cita textual:** el diario parafrasea. Las cifras sí se copian, y el prompt exige que estén en el texto.
 - **Haiku deforma hechos, no solo el texto:** puede atribuirle a una persona lo que dijo otra, o meter un dato que la fuente no trae. Por eso el paso 4 verifica contra `state/fuentes/<slug>.txt` todo lo que va a tapa, opinión y números. Los ids de link del destilado también se chequean.
 - **Kindle:** el mail que manda tiene que estar aprobado en Amazon. El asunto NO lleva «Convert». Si Amazon rechaza, llega un mail de Amazon a tu Gmail.
+- **Pandoc no indexa un título metido dentro de un `<div>`.** Si el `<h3>` de cada edición va envuelto en un `<div class="hoja">`, el índice del Kindle pierde esas ediciones. El salto de hoja (`.hoja`) va en la etiqueta de fuente que precede al título, nunca en un div que lo envuelva.
 - **Pandoc descarta `class` en `<p>`.** Los estilos del EPUB van en `<div class>` o en `<strong>`/`<em>`.
 - **Pandoc no sabe abrir el libro en el índice.** `kindle.py` reescribe el zip: portada `linear="no"`, nav en la lectura y la guía apunta a `nav.xhtml`. El `mimetype` va primero y sin comprimir.
 - **Boilerplate de los mails:** `kindle.py` lo saca con `PIE`, `RUIDO` y `SPONSOR`. Si aparece ruido nuevo de una fuente, se suma ahí.
 - **TLDR es todo links.** `tldr_a_html` arma cada ítem como titular + resumen; si no logra parsear 3 ítems, cae al texto limpio común.
+- **Las flechas (→) no existen en las fuentes de la portada** (Avenir Next Condensed, Didot): salen como un cuadradito. En `portada.py` separar con `·`. En el mail y en el libro la flecha de «fuente ↗» sí se ve.
+- **Un `ancla` que no es literal cae a la edición entera, sin error.** Si el texto no está tal cual en `state/completo/`, el título lleva al principio de la edición. Una palabra suelta puede caer en otro párrafo: usar entre 3 y 10 palabras seguidas. Con `kindle.py --salida DIR` queda `links_temas.json` con el destino de cada salto (`parrafo` o `edicion`).
+- **`ediciones/` solo cuenta los `YYYY-MM-DD.html`.** Una maqueta o un `prueba.html` suelto ahí no rompe a `kindle.py` ni a `portada.py`. Para probar sin pisar nada: `armar.py --salida DIR --diario PATH` y `kindle.py --salida DIR`.
 - **Un Kindle de tinta no dibuja emoji.** Por eso el libro va sin emojis en los títulos.

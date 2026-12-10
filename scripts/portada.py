@@ -113,10 +113,12 @@ def portada(tit, nro, fecha_txt, n_ed, n_f, nombre=''):
 
 
 def main():
-    from comun import HOME, config
+    from comun import HOME, config, ediciones_fechadas
     eds = HOME / 'ediciones'
-    hoy = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else \
-        dt.date.fromisoformat(sorted(p.stem for p in eds.glob('*.html'))[-1])
+    fechadas = ediciones_fechadas(eds)
+    if len(sys.argv) <= 1 and not fechadas:
+        sys.exit('No hay ninguna edición fechada en ediciones/: primero corré armar.py.')
+    hoy = dt.date.fromisoformat(sys.argv[1]) if len(sys.argv) > 1 else dt.date.fromisoformat(fechadas[-1])
     diario = json.loads((HOME / 'state' / 'diario.json').read_text())
     semana = json.loads((HOME / 'state' / 'semana.json').read_text())
     n_ed = sum(len(f['ediciones']) for f in semana['fuentes'])

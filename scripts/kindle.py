@@ -10,36 +10,44 @@ Orden del libro (sin emojis en títulos, fuentes ordenadas por categoría pero s
   Portada (imagen) · Índice nativo del Kindle (nav/NCX; el libro abre acá, no hay índice HTML)
   · Números de la semana · Tapa (intro) · Lecturas destacadas (si hay: solo la mención) · Opinión
   · Qué pasó (una parte por sección: intro + temas con resumen, en qué difieren, recomendado y otras posturas)
+  · Ciencia y avances (opcional: solo si la activaste en config.json)
   · Cómo te afecta · Qué mirar · Para leer completo
-  · Tus lecturas (el texto entero de cada lectura destacada, si hay)
+  · Ciencia: las notas enteras (si la sección está activa) · Tus lecturas (el texto entero de cada lectura destacada, si hay)
   · Los newsletters completos (partes: Noticias / Tech y AI / Negocios e ideas
     → cada fuente con sus destacados → cada edición con su texto entero, sin el boilerplate del
     mail (header, sponsors, pie), cada edición en hoja nueva, con un separador con la fuente arriba.
     TLDR sale como titular en caso normal + resumen, sin links)
 
-Cada titular salta al newsletter de donde salió (las URLs del mail se
-reescriben como anclas internas). El índice del Kindle es anidado: parte >
-fuente > edición.
+Cada título de un tema salta al PÁRRAFO del newsletter de donde salió (el `ancla` del artículo,
+o el texto del link citado); si no encuentra el párrafo, salta a la edición. La nota citada va aparte
+como «fuente ↗». El índice del Kindle es anidado: parte > fuente > edición.
 
 Solo EPUB: el PDF se sacó (el iPad lee el EPUB mejor).
 
 Uso:
-  kindle.py                  # la edición más nueva de ediciones/
+  kindle.py                  # la edición fechada más nueva de ediciones/ (solo cuentan los YYYY-MM-DD.html)
   kindle.py 2026-10-10       # una fecha puntual
   kindle.py --con-emoji      # emojis en los títulos (default: sin, no se ven bien en todos los lectores)
-Escribe ediciones/kindle/Newsletter semana N de <mes>.epub e imprime el JSON.
+  kindle.py 2026-10-10 --salida DIR --diario PATH --ciencia PATH   # para probar sin pisar ediciones/kindle/
+    (--ciencia: el texto de cada nota se busca en <dir del json>/completo/ciencia-<n>.txt y si no en state/completo/)
+Escribe ediciones/kindle/Newsletter <día> de <mes> de <año>.epub (o en --salida) e imprime el JSON.
+Al terminar chequea la estructura del EPUB (`validar_epub`) y lista los problemas en `problemas_epub`.
 Todas las rutas son relativas a DIARIO_HOME (ver comun.py). Necesita pandoc y Pillow.
 """
+import argparse
 import datetime as dt
 import json
+import posixpath
 import zipfile
 import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from comun import HOME as BASE, config, secciones
+from comun import HOME as BASE, config, ediciones_fechadas, secciones
+from armar import buscar_texto, cargar_ciencia, desenvolver, norm, texto_ciencia
 
 EDICIONES = BASE / 'ediciones'
 SALIDA = EDICIONES / 'kindle'
@@ -92,6 +100,8 @@ class Libro:
         self.sin_emoji = sin_emoji
         self.nombre = {f['slug']: f['nombre'] for f in semana['fuentes']}
         self.url, self.min, self.ancla = {}, {}, {}
+        self.texto, self.textos, self.cuerpos, self.res = {}, {}, {}, []
+        self.ciencia, self.ciencia_path = [], None
         for f in semana['fuentes']:
             for ed in f['ediciones']:
                 a = f'ed-{f["slug"]}-{ed["n"]}'
@@ -103,6 +113,64 @@ class Libro:
                         self.ancla.setdefault(u, a)
                 for l in ed['links']:
                     self.url[l['id']] = l['url']
+                    self.texto[l['id']] = l.get('texto', '')
+
+    def preparar(self, con):
+        """Arma el cuerpo de cada edición (con un id por párrafo) ANTES de las secciones que saltan a ella:
+        el salto al párrafo necesita saber qué párrafos existen."""
+        for f in con:
+            for ed in f['ediciones']:
+                arch = BASE / 'state' / 'completo' / f'{f["slug"]}-{ed["n"]}.txt'
+                texto = arch.read_text() if arch.exists() else ''
+                ids = Ids(f'ed-{f["slug"]}-{ed["n"]}')
+                cuerpo = ((f['slug'].startswith('tldr') and tldr_a_html(texto, ids)) or
+                          texto_a_html(texto, ed['asunto'], ids)) if texto else '<p>(sin texto guardado)</p>'
+                self.cuerpos[(f['slug'], str(ed['n']))] = cuerpo
+                self.textos[(f['slug'], str(ed['n']))] = ids.textos
+
+    def parrafo(self, slug, n, buscar):
+        """id del primer párrafo de la edición que contiene el texto a buscar, o None."""
+        needle = norm(buscar)
+        if not needle:
+            return None
+        textos = self.textos.get((slug, str(n))) or []
+        for aguja in (needle, norm(re.sub(r'\s*\([^()]*\)\s*$', '', buscar))):   # TLDR: sin «(5 minute read)»
+            if len(aguja) >= 4:
+                for i, t in enumerate(textos, 1):
+                    if aguja in t:
+                        return f'ed-{slug}-{n}-p{i}'
+        return None
+
+    def articulo(self, ar):
+        """(href, fuente ↗ o None) de un artículo de un tema, y lo anota en self.res para el reporte."""
+        lid = str(ar.get('link') or '').strip()
+        partes = lid.split(':')
+        slug, n = partes[0], (partes[1] if len(partes) > 1 else '')
+        u = self.url.get(lid)
+        buscar = buscar_texto(ar, self.texto)
+        if u is None:
+            self.res.append({'link': lid, 'tipo': 'sin_link', 'buscar': buscar})
+            return None, None
+        par = self.parrafo(slug, n, buscar) if (slug, n) in self.cuerpos else None
+        ed = f'ed-{slug}-{n}' if (slug, n) in self.cuerpos else self.link(lid)
+        web = self.url.get(f'{slug}:{n}:web')
+        fuente = desenvolver(u) if not lid.endswith(':web') and u != web else None
+        self.res.append({'link': lid, 'tipo': 'parrafo' if par else 'edicion', 'buscar': buscar,
+                         'destino': par or ed, 'titulo': ar.get('titulo')})
+        href = f'#{par or ed}' if (par or ed) else None
+        return href, fuente
+
+    def art(self, ar, texto, negrita=False):
+        """(título linkeado, meta) de un artículo de un tema: título al párrafo, minutos · fuente · «fuente ↗»."""
+        href, ext = self.articulo(ar)
+        t = f'<b>{texto}</b>' if negrita else texto
+        link = f'<a href="{href}">{t}</a>' if href else t
+        mins = self.minutos(ar.get('link'))
+        txt = ' · '.join(x for x in (f'{mins} min' if mins else None,
+                                     limpio(self.nombre.get(ar.get('fuente'), ar.get('fuente')))) if x)
+        if ext:
+            txt += f'{" · " if txt else ""}<a href="{esc(ext)}">fuente ↗</a>'
+        return link, (f' <span class="meta">· {txt}</span>' if txt else '')
 
     def emo(self, e: str) -> str:
         return '' if self.sin_emoji or not e else e + ' '
@@ -225,22 +293,36 @@ def _md(t: str) -> str:
     return t.replace('**', '').replace('<i></i>', '').replace('<b></b>', '')
 
 
-def texto_a_html(texto: str, asunto: str = '') -> str:
+class Ids:
+    """Marca cada párrafo de una edición con `<span id="ed-<slug>-<n>-p<m>">` y guarda su texto normalizado
+    para buscar el párrafo de un tema. (Pandoc descarta el id de un <p>: el span adentro sí sobrevive.)"""
+
+    def __init__(self, pre):
+        self.pre, self.textos = pre, []
+
+    def marca(self, plano):
+        self.textos.append(norm(plano))
+        return f'<span id="{self.pre}-p{len(self.textos)}"></span>'
+
+
+def texto_a_html(texto: str, asunto: str = '', ids=None) -> str:
     """Texto plano -> párrafos limpios. '** Título' y '### Título' son subtítulos."""
     out = []
+    marca = (lambda plano: ids.marca(plano)) if ids else (lambda plano: '')
     for linea in limpiar_lineas(texto, asunto):
         if re.match(r'caption:\s*\S', linea, re.I):           # epígrafe de una foto que no está
-            out.append(f'<p><i>{_md(linea.split(":", 1)[1].strip())}</i></p>')
+            t = linea.split(":", 1)[1].strip()
+            out.append(f'<p>{marca(t)}<i>{_md(t)}</i></p>')
             continue
         m = re.match(r'^(\*\*|#{1,6})\s+(.*)$', linea)
         if m:
             t = _md(m.group(2).strip('*_ '))
             if t:
-                out.append(f'<p><b>{t}</b></p>')
+                out.append(f'<p>{marca(m.group(2))}<b>{t}</b></p>')
         else:
             t = _md(linea)
             if re.sub(r'<[^>]+>|\W', '', t):
-                out.append(f'<p>{t}</p>')
+                out.append(f'<p>{marca(linea)}{t}</p>')
     return '\n'.join(out)
 
 
@@ -282,7 +364,7 @@ def _caso_normal(titular: str, contexto: str) -> str:
     return t[:1].upper() + t[1:]
 
 
-def tldr_a_html(texto: str):
+def tldr_a_html(texto: str, ids=None):
     """Devuelve el HTML de los ítems o None si no se pudo parsear limpio (cae a texto_a_html)."""
     lineas = [re.sub(r'\s*\[\d+\]', '', CERO.sub('', l)).strip() for l in texto.splitlines()]
     ini = next((i for i, l in enumerate(lineas) if re.match(r'^TLDR( [A-Za-z]+)? \d{4}-\d{2}-\d{2}', l)), None)
@@ -331,7 +413,8 @@ def tldr_a_html(texto: str):
         actual = sec
         mins = re.match(r'(\d+) (minute|page)', et or '')
         meta = f' <i>· {mins.group(1)} {"min" if mins.group(2) == "minute" else "pág."}</i>' if mins else ''
-        out.append(f'<p><b>{limpio(tit)}</b></p><p>{_md(res)}{meta}</p>')
+        marca = ids.marca(f'{tit} {res}') if ids else ''     # el ítem entero (titular + resumen) es una unidad
+        out.append(f'<p>{marca}<b>{limpio(tit)}</b></p><p>{_md(res)}{meta}</p>')
     return '\n'.join(out)
 
 
@@ -341,6 +424,7 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
     con = [f for f in semana['fuentes'] if f['ediciones']]
     con = sorted(con, key=lambda f: ORDEN_TIPO.get(f['tipo'], 9))
 
+    L.preparar(con)
     h = []
     # Índice: solo el nativo del Kindle (nav/NCX, lo arma pandoc con los h1-h3). Sin índice HTML.
     lects = L.lecturas
@@ -397,9 +481,8 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
                 arts = t.get('articulos') or []
                 if len(arts) == 1 and not t.get('difieren'):
                     # Una sola fuente: el título del tema es el link, con minutos y fuente al lado
-                    ar = arts[0]
-                    partes.append(f'<h4>{L.a(ar.get("link"), limpio(t.get("titulo")))}'
-                                  f'{L.meta(ar.get("link"), ar.get("fuente"))}</h4><p>{limpio(t.get("resumen"))}</p>')
+                    link, meta = L.art(arts[0], limpio(t.get("titulo")))
+                    partes.append(f'<h4>{link}{meta}</h4><p>{limpio(t.get("resumen"))}</p>')
                     continue
                 partes.append(f'<h4>{limpio(t.get("titulo"))}</h4><p>{limpio(t.get("resumen"))}</p>')
                 if t.get('difieren') and len(arts) > 1:
@@ -408,10 +491,22 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
                     if j < 2:
                         partes.append(f'<div class="etiqueta{" reco" if j == 0 else ""}">'
                                       f'{"Recomendado" if j == 0 else "Otras posturas"}</div>')
-                    titulo = L.a(ar.get('link'), limpio(ar.get('titulo')))
-                    partes.append(f'<p>{"<strong>" + titulo + "</strong>" if j == 0 else titulo}'
-                                  f'{L.meta(ar.get("link"), ar.get("fuente"))}</p>')
+                    titulo, meta = L.art(ar, limpio(ar.get('titulo')))
+                    partes.append(f'<p>{"<strong>" + titulo + "</strong>" if j == 0 else titulo}{meta}</p>')
         h.append('\n'.join(partes))
+
+    # --- Ciencia y avances (opcional): el resumen de cada nota; el título salta al texto entero (capítulo más abajo)
+    if L.ciencia:
+        cp = [f'<h1 id="ciencia">{L.emo("🔭")}Ciencia y avances</h1>']
+        for x in L.ciencia:
+            meta = ' · '.join(t for t in (f'{x["minutos"]} min' if x.get('minutos') else None,
+                                          limpio(L.nombre.get(x.get('fuente'), x.get('fuente')))) if t)
+            etiqueta = f' <span class="meta">· {meta}</span>' if meta else ''
+            destino = esc(x.get('url') or '') if x.get('sin_texto') else f'#ciencia-{x["n"]}'   # sin texto: afuera
+            cp.append(f'<h4><a href="{destino}">{limpio(x.get("titulo"))}</a>{etiqueta}</h4>'
+                      f'<p>{limpio(x.get("resumen"))}</p>'
+                      f'<p><b>Por qué importa:</b> {limpio(x.get("por_que"))}</p>')
+        h.append('\n'.join(cp))
 
     # --- Cómo te afecta
     if diario.get('como_te_afecta'):
@@ -434,6 +529,21 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
                          f'{L.meta(x.get("link"), x.get("fuente"))}</p>'
                          f'<p>{limpio(x.get("por_que"))}</p>')
         h.append(f'<h1 id="leer">{L.emo("📖")}Para leer completo</h1>' + ''.join(items))
+
+    # --- Ciencia: las notas enteras (texto bajado por ciencia.py), cada una en hoja nueva, antes de «Tus lecturas»
+    enteras = [x for x in L.ciencia if not x.get('sin_texto')]
+    if enteras:
+        cp = [f'<h1 id="ciencia-completas">{L.emo("🔭")}Ciencia: las notas enteras</h1>']
+        for x in enteras:
+            texto = texto_ciencia(x['n'], L.ciencia_path)
+            cuerpo = texto_a_html(texto, x.get('titulo') or '') if texto else \
+                f'<p>(no se pudo bajar el texto: {esc(x.get("url"))})</p>'
+            fu = limpio(L.nombre.get(x.get('fuente'), x.get('fuente')))
+            meta = ' · '.join(t for t in (fu, f'{x["minutos"]} min' if x.get('minutos') else None) if t)
+            cp.append(f'<div class="fuente hoja">Ciencia · {fu}</div><h2 id="ciencia-{x["n"]}">{limpio(x.get("titulo"))}</h2>'
+                      f'<p><small>{meta}</small></p><p><em>{limpio(x.get("resumen"))}</em></p>'
+                      f'{cuerpo}<p><small>{esc(x.get("url"))}</small></p>')
+        h.append('\n'.join(cp))
 
     # --- Las lecturas enteras: el texto de cada lectura destacada, antes de los newsletters
     if lects:
@@ -459,10 +569,7 @@ def partes_libro(L: Libro, rango, n_ed, n_fuentes):
                 f'<p>{L.a(d.get("link"), "<b>" + limpio(d.get("titulo")) + "</b>")}. '
                 f'{limpio(d.get("linea"))}</p>' for d in dest))
         for ed in f['ediciones']:
-            arch = BASE / 'state' / 'completo' / f'{f["slug"]}-{ed["n"]}.txt'
-            texto = arch.read_text() if arch.exists() else ''
-            cuerpo = ((f['slug'].startswith('tldr') and tldr_a_html(texto)) or texto_a_html(texto, ed['asunto'])
-                      ) if texto else '<p>(sin texto guardado)</p>'
+            cuerpo = L.cuerpos[(f['slug'], str(ed['n']))]      # ya armado en L.preparar, con un id por párrafo
             fecha = ' '.join(ed['fecha'].split()[:4])
             # Cada edición arranca en hoja nueva, con raya + fuente arriba.
             # El salto va en la etiqueta y no en un div que envuelva el h3: pandoc no indexa títulos adentro de un div
@@ -495,24 +602,87 @@ def abrir_en_indice(epub: Path):
     tmp.replace(epub)
 
 
+_NS = {'c': 'urn:oasis:names:tc:opendocument:xmlns:container', 'o': 'http://www.idpf.org/2007/opf'}
+
+
+def validar_epub(path: Path) -> list:
+    """Chequeo de estructura (sin epubcheck): devuelve la lista de problemas (vacía = bien).
+    Mira el zip, el `mimetype`, que todo lo del manifest exista, el spine, el nav, el NCX y que
+    cada .xhtml/.opf/.ncx sea XML válido. Un EPUB roto es el que un Kindle o un iPad rechaza."""
+    pr = []
+    try:
+        with zipfile.ZipFile(path) as z:
+            bad = z.testzip()
+            if bad:
+                pr.append(f'zip dañado: {bad}')
+            nombres = z.namelist()
+            if not nombres or nombres[0] != 'mimetype':
+                pr.append('mimetype no es el primero')
+            else:
+                i = z.getinfo('mimetype')
+                if i.compress_type != zipfile.ZIP_STORED or z.read('mimetype') != b'application/epub+zip':
+                    pr.append('mimetype comprimido o con contenido raro')
+            if len(set(nombres)) != len(nombres):
+                pr.append('nombres duplicados en el zip')
+            rf = ET.fromstring(z.read('META-INF/container.xml')).find('.//c:rootfile', _NS)
+            if rf is None:
+                raise ValueError('sin rootfile en container.xml')
+            opf = rf.get('full-path')
+            root, base = ET.fromstring(z.read(opf)), posixpath.dirname(opf)
+            man = {}
+            for it in root.findall('o:manifest/o:item', _NS):
+                if it.get('id') in man:
+                    pr.append(f'id duplicado en el manifest: {it.get("id")}')
+                man[it.get('id')] = it
+                if posixpath.normpath(posixpath.join(base, it.get('href'))) not in nombres:
+                    pr.append(f'falta en el zip: {it.get("href")}')
+            for ir in root.findall('o:spine/o:itemref', _NS):
+                if ir.get('idref') not in man:
+                    pr.append(f'spine apunta a un id inexistente: {ir.get("idref")}')
+            navs = [i for i in man.values() if 'nav' in (i.get('properties') or '').split()]
+            if len(navs) != 1:
+                pr.append('tiene que haber exactamente un nav')
+            else:
+                ruta = posixpath.normpath(posixpath.join(base, navs[0].get('href')))
+                for h in re.findall(r'<a href="([^"]+)"', z.read(ruta).decode('utf-8')):
+                    f = posixpath.normpath(posixpath.join(posixpath.dirname(ruta), h.split('#')[0]))
+                    if h.split('#')[0] and f not in nombres:
+                        pr.append(f'nav apunta a un archivo que no está: {h}')
+            ncx = [i for i in man.values() if i.get('media-type') == 'application/x-dtbncx+xml']
+            if ncx:
+                nx = z.read(posixpath.normpath(posixpath.join(base, ncx[0].get('href')))).decode('utf-8')
+                ET.fromstring(nx)
+                ids = re.findall(r'<navPoint id="([^"]+)"', nx)
+                if len(ids) != len(set(ids)):
+                    pr.append('navPoint con id repetido en el NCX')
+            for n in nombres:
+                if n.endswith(('.xhtml', '.opf', '.ncx')):
+                    ET.fromstring(z.read(n))
+    except Exception as e:   # noqa: BLE001 - lo que sea que falle es un problema a reportar
+        pr.append(f'error al validar: {type(e).__name__}: {e}')
+    return pr
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    sin_emoji = '--con-emoji' not in sys.argv
-    if '--help' in sys.argv or '-h' in sys.argv:
-        print(__doc__)
-        return
-    hechas = sorted(p.stem for p in EDICIONES.glob('*.html'))
-    if not args and not hechas:
-        sys.exit('No hay ninguna edición en ediciones/: primero corré armar.py.')
-    fecha = args[0] if args else hechas[-1]
+    ap = argparse.ArgumentParser(description='Arma el EPUB del diario para el Kindle / iPad.')
+    ap.add_argument('fecha', nargs='?', help='fecha de la edición YYYY-MM-DD (default: la más nueva de ediciones/)')
+    ap.add_argument('--con-emoji', action='store_true', help='emojis en los títulos (default: sin)')
+    ap.add_argument('--salida', help='carpeta donde escribir el EPUB (default: ediciones/kindle/)')
+    ap.add_argument('--diario', help='diario.json alternativo (default: state/diario.json)')
+    ap.add_argument('--ciencia', help='ciencia_semana.json alternativo (default: state/ciencia_semana.json, si está activa)')
+    args = ap.parse_args()
+    sin_emoji = not args.con_emoji
+    salida_dir = Path(args.salida) if args.salida else SALIDA
+    hechas = ediciones_fechadas(EDICIONES)
+    if not args.fecha and not hechas:
+        sys.exit('No hay ninguna edición fechada (YYYY-MM-DD.html) en ediciones/: primero corré armar.py.')
+    fecha = args.fecha or hechas[-1]
     hoy = dt.date.fromisoformat(fecha)
-    semana_n = (hoy.day - 1) // 7 + 1
     mes = MESES[hoy.month - 1]
-    ordinal = ['primera', 'segunda', 'tercera', 'cuarta', 'quinta'][semana_n - 1]
-    titulo = f'Newsletter {ordinal} semana de {mes}'
+    titulo = f'Newsletter {hoy.day} de {mes} de {hoy.year}'   # la fecha de la edición: un ordinal («cuarta semana») confunde
 
     semana = json.loads((BASE / 'state' / 'semana.json').read_text())
-    diario = json.loads((BASE / 'state' / 'diario.json').read_text())
+    diario = json.loads(Path(args.diario or BASE / 'state' / 'diario.json').read_text())
     destilado = {}
     for p in (BASE / 'state' / 'destilado').glob('*.json'):
         try:
@@ -527,26 +697,27 @@ def main():
     L = Libro(semana, diario, destilado, sin_emoji)
     from lecturas import cargar_semana
     L.lecturas = cargar_semana()
+    L.ciencia, L.ciencia_path = cargar_ciencia(args.ciencia), args.ciencia
     rango = (f'del {desde.day} al {hoy.day} de {mes}' if desde.month == hoy.month
              else f'del {desde.day} de {MESES[desde.month - 1]} al {hoy.day} de {mes}')
     cuerpo = '\n'.join(partes_libro(L, rango, n_ed, len(con)))
 
-    SALIDA.mkdir(exist_ok=True)
+    salida_dir.mkdir(parents=True, exist_ok=True)
     # Portada: diario clásico con la etiqueta «HECHO CON IA PARA <NOMBRE>»
     from portada import portada as portada_a
     nombre = config()['nombre']
     tit = [t[0].upper() + t[1:] for t in
            (x.strip() for x in re.split(r',\s+|\s+y\s+(?=[A-ZÁÉÍÓÚ])', (diario.get('tapa') or {}).get('titulo', ''))) if t][:3]
-    cover = SALIDA / 'portada.png'
+    cover = salida_dir / 'portada.png'
     portada_a(tit, hoy.isocalendar()[1], f'{hoy.day} de {mes} de {hoy.year}', n_ed, len(con), nombre).save(cover, optimize=True)
 
-    html_f = SALIDA / 'libro.html'
+    html_f = salida_dir / 'libro.html'
     html_f.write_text(f'<!doctype html><html lang="es"><head><meta charset="utf-8">'
                       f'<title>{esc(titulo)}</title></head><body>{cuerpo}</body></html>',
                       encoding='utf-8')
-    css_f = SALIDA / 'epub.css'
+    css_f = salida_dir / 'epub.css'
     css_f.write_text(CSS, encoding='utf-8')
-    epub = SALIDA / f'{titulo}.epub'
+    epub = salida_dir / f'{titulo}.epub'
     pandoc = shutil.which('pandoc') or next((x for x in ('/opt/homebrew/bin/pandoc', '/usr/local/bin/pandoc')
                                              if Path(x).exists()), None)
     if not pandoc:
@@ -558,9 +729,18 @@ def main():
                     '--toc', '--toc-depth=3', '--split-level=1',
                     '--epub-title-page=false'], check=True)
     abrir_en_indice(epub)
+    problemas = validar_epub(epub)
+    if problemas:
+        print('AVISO el EPUB no pasa el chequeo: ' + '; '.join(problemas[:5]), file=sys.stderr)
     for tmp in (html_f, css_f, cover):
         tmp.unlink()
-    print(json.dumps({'epub': str(epub), 'titulo': titulo, 'kb': epub.stat().st_size // 1024},
+    tipos = {}
+    for r in L.res:
+        tipos[r['tipo']] = tipos.get(r['tipo'], 0) + 1
+    if args.salida:       # el detalle de cada salto, para revisar a mano
+        (salida_dir / 'links_temas.json').write_text(json.dumps(L.res, ensure_ascii=False, indent=1))
+    print(json.dumps({'epub': str(epub), 'titulo': titulo, 'kb': epub.stat().st_size // 1024,
+                      'links_temas': tipos, 'ciencia': len(L.ciencia), 'problemas_epub': problemas},
                      ensure_ascii=False))
 
 

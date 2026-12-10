@@ -145,7 +145,33 @@ python3 tests/smoke.py
 ```
 
 Arma una semana inventada en una carpeta temporal y genera el HTML y el EPUB. Confirma que un
-id inventado no llega al diario.
+id inventado no llega al diario, que los títulos llevan al párrafo, que el mail se achica solo
+bajo 98 KB y que el EPUB pasa el chequeo de estructura.
+
+## Probar un diario sin pisar el tuyo
+
+`armar.py` y `kindle.py` aceptan estos flags para ensayar con otros archivos y otra carpeta:
+
+| Flag | Qué hace |
+|---|---|
+| `--salida DIR` | escribe el HTML (o el EPUB) en `DIR` en vez de en `ediciones/` |
+| `--diario PATH` | lee ese `diario.json` en vez de `state/diario.json` |
+| `--ciencia PATH` | lee ese `ciencia_semana.json` y prende «Ciencia y avances» solo para esta corrida |
+
+```bash
+python3 scripts/armar.py --fecha 2026-10-24 --salida /tmp/prueba --diario mi-diario.json
+```
+
+## Sección opcional: Ciencia y avances
+
+Viene apagada. Para prenderla, sumá esto a `DIARIO_HOME/config.json`:
+
+```json
+{ "ciencia": { "activa": true, "temas": ["clima", "energía"] } }
+```
+
+`temas` es opcional: es una guía para el modelo. Con la sección activa, el diario elige hasta 3 notas con
+evidencia (un paper o una prueba hecha), `ciencia.py` baja el texto y el libro las trae enteras.
 
 ## Estructura
 
@@ -155,7 +181,7 @@ kickoff.md        la primera vez: escaneo, fuentes, perfil, entrega
 sugeridos.json    los newsletters sugeridos (opcionales)
 prompts/          el prompt que resume cada fuente
 plantillas/       la plantilla del perfil del lector
-scripts/          juntar, armar, kindle, portada, mandar, escanear, lecturas
+scripts/          juntar, armar, kindle, portada, mandar, escanear, lecturas, ciencia
 tests/            prueba de humo sin Gmail
 ```
 
