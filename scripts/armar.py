@@ -7,6 +7,7 @@ Lee:
   state/destilado/<slug>.json (paso 2, un subagente por fuente)
   state/diario.json          (paso 3, la redacción)
   state/lecturas_semana.json (lecturas.py: links que guardaste a mano, sección «Lecturas destacadas»)
+  state/ciencia_semana.json  (opcional, ciencia.py bajar: solo si activaste «ciencia» en config.json)
 
 Escribe:
   ediciones/YYYY-MM-DD.html  (estilos inline: es el cuerpo del mail tal cual)
@@ -23,30 +24,47 @@ Esquema de state/diario.json:
   "secciones_intro": {"Internacional": "2 frases: qué tiene en común la sección esta semana y qué pesa más"},
   "temas": [{"seccion": "Internacional", "titulo": "...", "resumen": "2 frases",
              "difieren": "opcional: qué cuenta distinto cada fuente (solo si 2+ fuentes difieren de verdad; si no, omitir)",
-             "articulos": [{"titulo": "el ángulo de ese artículo, en español", "fuente": "nyt", "link": "nyt:2:5"}]}],
+             "articulos": [{"titulo": "el ángulo de ese artículo, en español", "fuente": "nyt", "link": "nyt:2:5",
+                            "ancla": "opcional: 3 a 10 palabras copiadas LITERAL del texto de la edición donde se habla del tema"}]}],
              (articulos[0] = el recomendado; el resto = otras posturas)
+             El título del artículo lleva a la versión web de la edición, al párrafo del texto a buscar: `ancla` si viene,
+             si no el texto del link (`slug:n:k`). Un id `:web` sin `ancla` lleva a la edición entera. «fuente ↗» = la nota citada.
   "opinion": {"titulo": "...", "parrafos": ["...", "..."]},
   "como_te_afecta": [{"frente": "Trabajo", "texto": "..."}],
   "numeros": [{"cifra": "3,1%", "que": "...", "fuente": "cenital", "link": "cenital:2:4"}],
   "proximos": [{"cuando": "mar 14/10", "que": "...", "fuente": "intrigue", "link": "intrigue:2:3"}],
-  "leer_completo": [{"titulo": "...", "por_que": "...", "fuente": "every", "link": "every:3:web"}]
+  "leer_completo": [{"titulo": "...", "por_que": "...", "fuente": "every", "link": "every:3:web"}],
+  "ciencia": [{"link": "every:3:5", "fuente": "every", "titulo": "en español", "resumen": "2 frases",
+               "por_que": "1 frase: por qué importa", "evidencia": "qué la respalda"}]   (solo si config.ciencia.activa)
 }
 Los destacados por fuente salen de state/destilado/<slug>.json (campo "destacados").
 «lo_que_paso» (hechos sueltos) y «coinciden» son el formato viejo: «Qué pasó» va por temas y cada tema
 trae sus diferencias. Un diario.json viejo con lo_que_paso se arma igual (un tema por hecho).
 
-Uso: armar.py [--fecha YYYY-MM-DD]
+«ciencia» del diario es la lista que escribe el paso 4; lo que arma el mail es state/ciencia_semana.json
+(el paso 4b: solo las que bajaron, con n, url, minutos). La sección sale después de «Qué pasó».
+Está apagada por defecto: se prende con {"ciencia": {"activa": true}} en config.json (o con --ciencia).
+
+Uso: armar.py [--fecha YYYY-MM-DD] [--salida DIR] [--diario PATH] [--ciencia PATH]
+  --salida   escribe el HTML y verificacion.json en DIR (default: ediciones/ y state/), para probar sin pisar nada
+  --diario   lee ese diario.json en vez de state/diario.json (para probar con un fixture)
+  --ciencia  lee ese ciencia_semana.json en vez de state/ciencia_semana.json (y prende la sección)
+Si el mail pasa los 98 KB (Gmail lo corta arriba de ~102 KB), se achica solo: primero menos destacados en
+«Por fuente», después «fuente ↗» solo en los artículos que entran (recomendados y URLs cortas primero).
+Queda anotado en verificacion.json como «recortes».
 Todas las rutas son relativas a DIARIO_HOME (ver comun.py).
 """
 import argparse
+import base64
 import datetime as dt
 import html
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
-from comun import HOME as BASE, secciones
+from comun import HOME as BASE, config, secciones
 
 MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
 DIAS = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo']
@@ -57,7 +75,8 @@ TINTA, GRIS, LINEA, PAPEL, ACENTO, SUAVE = '#1b1b1b', '#5f5f5f', '#e4dfd5', '#fb
 ORDEN_SECCIONES, EMOJI_SECCION = secciones()
 EMOJI = {**EMOJI_SECCION,
          'Cómo te afecta': '🎯', 'Opinión': '✍️', 'Números de la semana': '🔢',
-         'Qué mirar en las próximas semanas': '📅', 'Para leer completo': '📖', 'Por fuente': '📬', 'Lecturas destacadas': '⭐'}
+         'Qué mirar en las próximas semanas': '📅', 'Para leer completo': '📖', 'Por fuente': '📬', 'Lecturas destacadas': '⭐',
+         'Ciencia y avances': '🔭'}
 
 
 def con_emoji(titulo):
@@ -66,6 +85,7 @@ def con_emoji(titulo):
     return f'{EMOJI.get(titulo, "📰")} {titulo}'
 
 
+TECHO = 98000   # bytes: Gmail corta el mail arriba de ~102 KB
 SERIF = "Georgia,serif"   # fallbacks cortos: el mail tiene techo de 98 KB (Georgia está en Mac, iOS y Windows)
 SANS = "-apple-system,Helvetica,Arial,sans-serif"
 
@@ -74,18 +94,64 @@ def e(t):
     return html.escape(str(t or ''), quote=True)
 
 
+def norm(t):
+    """Para comparar textos: sin mayúsculas, espacios colapsados, comillas y guiones normalizados."""
+    t = re.sub('[\u200b-\u200f\u034f\u00ad\u2060\ufeff]', '', str(t or '')).replace('\xa0', ' ')
+    t = re.sub('[‘’‚`´]', "'", t)
+    t = re.sub('[“”„«»]', '"', t)
+    t = re.sub('[–—]', '-', t)
+    t = re.sub(r'\s*\[\d+\]', '', t).replace('*', '')
+    return re.sub(r'\s+', ' ', t).strip().casefold()
+
+
+def buscar_texto(ar, texto_link):
+    """Texto a buscar en la edición: `ancla` si viene; si no, el texto del link (`slug:n:k`).
+    Vacío (sin búsqueda) si mide menos de 4 caracteres o si el id es `:web` sin ancla."""
+    t = (ar.get('ancla') or '').strip()
+    if not t:
+        lid = str(ar.get('link') or '').strip()
+        if lid.endswith(':web'):
+            return ''
+        t = (texto_link or {}).get(lid, '')
+    t = re.sub(r'\s+', ' ', str(t)).strip()
+    return t if len(t) >= 4 else ''
+
+
+def fragmento(texto, tope=70):
+    """Text fragment (#:~:text=) con el principio del texto, cortado en palabra."""
+    t = texto if len(texto) <= tope else texto[:tope].rsplit(' ', 1)[0]
+    return '#:~:text=' + urllib.parse.quote(t.strip(' .,;:'), safe='').replace('-', '%2D')
+
+
+def desenvolver(u):
+    """Every envuelve algunos links en un redirect de tracking (every.to/emails/click/<hash>/<base64 con la URL real>).
+    Se decodifica para achicar el mail (techo de 98 KB) y para que el fragmento caiga en la página real."""
+    if u and 'every.to/emails/click/' in u:
+        try:
+            seg = u.split('/click/', 1)[1].split('/', 1)[1].split('?')[0]
+            real = json.loads(base64.urlsafe_b64decode(seg + '=' * (-len(seg) % 4)))['url']
+            return real if real.startswith('http') else u
+        except Exception:
+            return u
+    return u
+
+
 class Links:
     """Resuelve ids a URLs y anota los que no existen."""
 
     def __init__(self, semana):
         self.url, self.min, self.malos, self.usados = {}, {}, [], set()
+        self.texto, self.eds, self.fuentes_posibles = {}, {}, []
         for f in semana['fuentes']:
             for ed in f['ediciones']:
                 web_id = f'{f["slug"]}:{ed["n"]}:web'
-                self.url[web_id] = ed['web'] or ed['gmail']
+                web = desenvolver(ed['web'])
+                self.url[web_id] = web or ed['gmail']
                 self.min[web_id] = ed['minutos']
+                self.eds[(f['slug'], str(ed['n']))] = (web, ed['gmail'])
                 for l in ed['links']:
-                    self.url[l['id']] = l['url']
+                    self.url[l['id']] = desenvolver(l['url'])
+                    self.texto[l['id']] = l.get('texto', '')
 
     def __call__(self, lid, donde):
         if not lid:
@@ -101,6 +167,26 @@ class Links:
         """Minutos de la edición a la que lleva el link (los ids son slug:n:…)."""
         partes = str(lid or '').strip().split(':')
         return self.min.get(f'{partes[0]}:{partes[1]}:web') if len(partes) >= 2 else None
+
+    def articulo(self, ar, donde):
+        """(href del título, href de «fuente ↗» o None) de un artículo de un tema.
+        Título: versión web de la edición con text fragment (sin web: el hilo de Gmail, sin fragmento).
+        «fuente ↗»: la URL externa del link citado."""
+        lid = str(ar.get('link') or '').strip()
+        u = self(lid, donde)
+        if u is None:
+            return None, None
+        partes = lid.split(':')
+        web, gmail = self.eds.get((partes[0], partes[1] if len(partes) > 1 else ''), (None, None))
+        if not web and not gmail:
+            return u, None
+        if web:
+            t = buscar_texto(ar, self.texto)
+            href = web.split('#')[0] + (fragmento(t) if t else '')
+        else:
+            href = gmail
+        fuente = u if (not lid.endswith(':web') and u not in (web, gmail)) else None
+        return href, fuente
 
 
 def temas_de(diario):
@@ -136,23 +222,99 @@ def fecha_larga(d):
     return f'{DIAS[d.weekday()]} {d.day} de {MESES[d.month - 1]}'
 
 
+def cargar_ciencia(path=None):
+    """Las notas de ciencia de la semana, o [] si la sección está apagada o no hay archivo.
+    Apagada por defecto: con `--ciencia PATH` se lee ese archivo; sin él, solo si config.json
+    trae {"ciencia": {"activa": true}} se lee state/ciencia_semana.json."""
+    if not path and not (config().get('ciencia') or {}).get('activa'):
+        return []
+    try:
+        return json.loads(Path(path or BASE / 'state' / 'ciencia_semana.json').read_text()).get('ciencia') or []
+    except Exception:
+        return []
+
+
+def texto_ciencia(n, path=None):
+    """Texto entero de la nota n: ciencia-<n>.txt en <dir del json>/completo/ si existe, si no state/completo/."""
+    nombre = f'ciencia-{n}.txt'
+    if path:
+        c = Path(path).parent / 'completo' / nombre
+        if c.exists():
+            return c.read_text()
+    c = BASE / 'state' / 'completo' / nombre
+    return c.read_text() if c.exists() else ''
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--fecha', help='fecha de la edición YYYY-MM-DD (default: hoy)')
+    ap.add_argument('--salida', help='carpeta donde escribir el HTML y verificacion.json (default: ediciones/ y state/)')
+    ap.add_argument('--diario', help='diario.json alternativo (default: state/diario.json)')
+    ap.add_argument('--ciencia', help='ciencia_semana.json alternativo (default: state/ciencia_semana.json, si está activa)')
     args = ap.parse_args()
 
     semana = json.loads((BASE / 'state' / 'semana.json').read_text())
-    diario = json.loads((BASE / 'state' / 'diario.json').read_text())
+    diario = json.loads(Path(args.diario or BASE / 'state' / 'diario.json').read_text())
     destilado = {}
     for f in (BASE / 'state' / 'destilado').glob('*.json'):
         try:
             destilado[f.stem] = json.loads(f.read_text())
         except json.JSONDecodeError:
             print(f'⚠ destilado ilegible: {f.name}', file=sys.stderr)
+    hoy = dt.date.fromisoformat(args.fecha) if args.fecha else dt.date.today()
+    ciencia = cargar_ciencia(args.ciencia)
 
+    # Si pasa los 98 KB (Gmail corta arriba de ~102 KB) se achica solo y queda anotado en verificacion.json:
+    # 1) menos destacados en «Por fuente»; 2) «fuente ↗» solo en los artículos que entran: primero los
+    # recomendados, después los de URL más corta (hay redirects de tracking que no se pueden achicar)
+    def tam(r):
+        return len(r[0].encode())
+    recorte = ''
+    for dest in (2, 1, 0):
+        r = construir(semana, diario, destilado, ciencia, hoy, {'dest': dest, 'fuente': None})
+        if tam(r) <= TECHO:
+            recorte = f'destacados por fuente: {dest} de 2' if dest < 2 else ''
+            break
+    else:
+        base = construir(semana, diario, destilado, ciencia, hoy, {'dest': 0, 'fuente': set()})
+        pos = sorted(base[1].fuentes_posibles, key=lambda x: (not x[1], x[2]))
+        margen, ok, usado = TECHO - tam(base), [], 0
+        for donde, reco, costo in pos:
+            if usado + costo <= margen:
+                ok.append(donde)
+                usado += costo
+        while True:
+            r = construir(semana, diario, destilado, ciencia, hoy, {'dest': 0, 'fuente': set(ok)})
+            if tam(r) <= TECHO or not ok:
+                break
+            ok.pop()
+        recorte = f'sin destacados en «Por fuente»; «fuente ↗» en {len(ok)} de {len(pos)} artículos'
+    cuerpo, L, vacias, n_ed, con = r
+
+    salida_dir = Path(args.salida) if args.salida else BASE / 'ediciones'
+    salida_dir.mkdir(parents=True, exist_ok=True)
+    salida = salida_dir / f'{hoy.isoformat()}.html'
+    salida.write_text(cuerpo)
+    verif = {'archivo': str(salida.relative_to(BASE)) if salida.is_relative_to(BASE) else str(salida),
+             'ediciones_leidas': n_ed,
+             'fuentes_con_material': len(con), 'links_usados': len(L.usados),
+             'ids_inexistentes': L.malos, 'secciones_vacias_omitidas': vacias,
+             'bytes': len(cuerpo.encode())}
+    if recorte:
+        verif['recortes'] = recorte
+    if verif['bytes'] > TECHO:  # Gmail corta el mail arriba de ~102 KB y esconde el final
+        verif['aviso'] = 'pesa más de 98 KB: Gmail puede recortarlo. Sacar ítems de «Por fuente» o de los temas.'
+    vpath = (salida_dir / 'verificacion.json') if args.salida else BASE / 'state' / 'verificacion.json'
+    vpath.write_text(json.dumps(verif, ensure_ascii=False, indent=1))
+    print(json.dumps(verif, ensure_ascii=False))
+    sys.exit(1 if L.malos else 0)
+
+
+def construir(semana, diario, destilado, ciencia, hoy, cfg):
+    """Arma el HTML del mail. Devuelve (html, Links, secciones vacías, n ediciones, fuentes con material).
+    `cfg`: {'dest': cuántos destacados por fuente, 'fuente': None (en todos) o set de artículos con «fuente ↗»}."""
     L = Links(semana)
     nombre = {f['slug']: f['nombre'] for f in semana['fuentes']}
-    hoy = dt.date.fromisoformat(args.fecha) if args.fecha else dt.date.today()
     desde = dt.datetime.fromisoformat(semana['desde']).date()
     hasta = dt.datetime.fromisoformat(semana['hasta']).date() - dt.timedelta(days=1)
     con = [f for f in semana['fuentes'] if f['ediciones']]
@@ -211,13 +373,19 @@ def main():
                 f'{t.upper()}</div>')
 
     def articulo(ar, donde, reco):
-        url = L(ar.get('link'), donde)
+        href, fuente = L.articulo(ar, donde)
         mins = L.minutos(ar.get('link'))
         meta = ' · '.join(x for x in (f'{mins} min' if mins else None, nombre.get(ar.get('fuente'), ar.get('fuente'))) if x)
+        meta = e(meta)
+        if fuente:
+            chico = f' · <a href="{e(fuente)}" style="color:{GRIS}">fuente ↗</a>'
+            L.fuentes_posibles.append((donde, reco, len(chico.encode())))
+            if cfg['fuente'] is None or donde in cfg['fuente']:    # None = en todos
+                meta += chico
         # Markup corto a propósito: con 30-40 artículos por semana, cada byte de estilo cuenta para el techo de 98 KB
-        tit = f'<a href="{e(url)}" style="color:{TINTA}">{e(ar.get("titulo"))}</a>' if url else e(ar.get('titulo'))
+        tit = f'<a href="{e(href)}" style="color:{TINTA}">{e(ar.get("titulo"))}</a>' if href else e(ar.get('titulo'))
         return (f'<p style="font:{700 if reco else 400} 16px/1.4 Georgia,serif;margin:0 0 6px;">{tit} '
-                f'<span style="font:12px Arial,sans-serif;color:{GRIS}">· {e(meta)}</span></p>')
+                f'<span style="font:12px Arial,sans-serif;color:{GRIS}">· {meta}</span></p>')
 
     grupos = {}
     for i, t in enumerate(temas_de(diario), 1):
@@ -250,6 +418,23 @@ def main():
             filas_sec.append(seccion(k, intro + ''.join(grupos[k]), 'La semana'))
     else:
         vacias.append('lo_que_paso')
+
+    # 2b. Ciencia y avances (opcional, después de «Qué pasó»): las notas que bajó ciencia.py, el título va a la nota
+    filas_cien = []
+    if ciencia:
+        notas = []
+        for x in ciencia:
+            L(x.get('link'), f'ciencia[{x.get("n")}]')
+            meta = ' · '.join(t for t in (f'{x["minutos"]} min' if x.get('minutos') else None,
+                                          nombre.get(x.get('fuente'), x.get('fuente'))) if t)
+            notas.append(f'<div style="margin:0 0 22px;">'
+                         f'<p style="font:700 19px/1.3 Georgia,serif;margin:0 0 6px;">{a(x.get("url"), x.get("titulo"), TINTA)} '
+                         f'<span style="font:12px Arial,sans-serif;color:{GRIS}">· {e(meta)}</span></p>'
+                         + p(e(x.get('resumen')), 15, TINTA, '0 0 6px')
+                         + p(f'Por qué importa: {e(x.get("por_que"))}', 14, GRIS, '0') + '</div>')
+        filas_cien.append(seccion('Ciencia y avances', ''.join(notas), 'Con evidencia'))
+    else:
+        vacias.append('ciencia')
 
     # 3. Opinión
     op = diario.get('opinion') or {}
@@ -295,13 +480,14 @@ def main():
     partes = ([] if 'lecturas' in vacias else ['Lecturas destacadas'])
     partes += ([] if 'numeros' in vacias else ['Números de la semana'])
     partes += ([] if 'opinion' in vacias else ['Opinión']) + list(secciones if 'lo_que_paso' not in vacias else [])
+    partes += [] if 'ciencia' in vacias else ['Ciencia y avances']
     partes += [t for t, k in (('Cómo te afecta', 'como_te_afecta'),
                               ('Qué mirar en las próximas semanas', 'proximos'), ('Para leer completo', 'leer_completo')) if k not in vacias]
     partes.append('Por fuente')
     fila_indice = (f'<tr><td style="padding:14px 28px 0;font:400 13px/1.6 {SANS};color:{GRIS};">'
                    f'<b style="color:{TINTA};">En este número:</b> {e(" · ".join(con_emoji(t) for t in partes))}</td></tr>')
     # orden canónico (igual al EPUB): tapa, índice, números, opinión, qué pasó por sección, cómo te afecta, ...
-    filas[idx_tras_tapa:idx_tras_tapa] = [fila_indice] + filas_lect + filas_nums + filas_op + filas_sec
+    filas[idx_tras_tapa:idx_tras_tapa] = [fila_indice] + filas_lect + filas_nums + filas_op + filas_sec + filas_cien
 
     # 6. Qué mirar en las próximas semanas (solo el mundo: la agenda personal no va acá)
     items = []
@@ -343,7 +529,7 @@ def main():
         ya = {str(ar.get('link') or '').strip() for t in temas_de(diario) for ar in t.get('articulos') or []}
         frescos = [d for d in (destilado.get(f['slug']) or {}).get('destacados', [])
                    if str(d.get('link') or '').strip() not in ya]
-        for i, d in enumerate(frescos[:2], 1):
+        for i, d in enumerate(frescos[:cfg['dest']], 1):
             url = L(d.get('link'), f'destacados.{f["slug"]}[{i}]')
             dest.append(f'<li style="margin:0 0 6px;font:400 14px/1.5 {SANS};color:{TINTA};">'
                         f'<b>{a(url, d.get("titulo"), TINTA)}</b>. {e(d.get("linea"))}</li>')
@@ -376,18 +562,7 @@ def main():
               f'style="max-width:640px;background:{PAPEL};border:1px solid {LINEA};">'
               + ''.join(filas) + '</table></td></tr></table></body></html>')
 
-    (BASE / 'ediciones').mkdir(exist_ok=True)
-    salida = BASE / 'ediciones' / f'{hoy.isoformat()}.html'
-    salida.write_text(cuerpo)
-    verif = {'archivo': str(salida.relative_to(BASE)), 'ediciones_leidas': n_ed,
-             'fuentes_con_material': len(con), 'links_usados': len(L.usados),
-             'ids_inexistentes': L.malos, 'secciones_vacias_omitidas': vacias,
-             'bytes': len(cuerpo.encode())}
-    (BASE / 'state' / 'verificacion.json').write_text(json.dumps(verif, ensure_ascii=False, indent=1))
-    if verif['bytes'] > 98000:  # Gmail corta el mail arriba de ~102 KB y esconde el final
-        verif['aviso'] = 'pesa más de 98 KB: Gmail puede recortarlo. Sacar ítems de «Por fuente».'
-    print(json.dumps(verif, ensure_ascii=False))
-    sys.exit(1 if L.malos else 0)
+    return cuerpo, L, vacias, n_ed, con
 
 
 if __name__ == '__main__':

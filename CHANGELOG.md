@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 · 2026-12-09
+
+Los títulos del diario llevan al párrafo exacto, el mail se achica solo y se puede probar sin pisar nada.
+
+- **Links al párrafo.** El título de cada artículo de un tema lleva al párrafo exacto del newsletter (ancla + text fragment en el mail, id de párrafo en el libro). La nota que citaba el newsletter queda aparte como «fuente ↗». `diario.json` suma el campo opcional `ancla` por artículo (3 a 10 palabras literales). Si no se encuentra, lleva a la edición entera. Los links de tracking de Every se desenvuelven.
+- **El mail se achica solo bajo 98 KB.** Si pasa el techo, `armar.py` saca destacados de «Por fuente» y después deja «fuente ↗» solo en los artículos que entran. Lo hecho queda en `recortes` de `verificacion.json`.
+- **Flags para probar.** `armar.py --salida DIR --diario PATH` y `kindle.py --salida DIR --diario PATH` ensayan sin tocar `ediciones/` ni `state/`. Con `--salida`, `kindle.py` deja `links_temas.json` con el destino de cada salto.
+- **Chequeo del EPUB.** `kindle.py` valida la estructura del libro (zip, `mimetype`, manifest, spine, nav, NCX, XHTML) y lista los problemas en `problemas_epub`.
+- **Título del libro con la fecha.** «Newsletter 24 de octubre de 2026» en vez de «Newsletter cuarta semana de octubre». Cambia el nombre del archivo y el asunto del mail al Kindle.
+- **Sección opcional «Ciencia y avances».** Apagada por defecto. Se prende con `{"ciencia": {"activa": true}}` en `config.json` (flag `--ciencia` para probar). Trae `scripts/ciencia.py`.
+- **Arreglo.** `kindle.py` y `portada.py` solo consideran los `YYYY-MM-DD.html` de `ediciones/`: un html suelto (una maqueta) ya no los rompe.
+- `SKILL.md`: dos gotchas nuevos (títulos dentro de un `<div>` en pandoc, flechas en las fuentes de la portada) y uno sobre el `ancla`. `tests/smoke.py` cubre todo lo anterior.
+
 ## 1.1.0 · 2026-11-08
 
 «Qué pasó» ahora va por temas, y el libro se lee mejor.

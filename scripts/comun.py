@@ -55,7 +55,16 @@ DEFAULTS = {
     ],
     # Las 4 áreas con las que arranca cada párrafo del panorama de tapa.
     'panorama': ['Mundo', 'AI y ciencia', 'Negocios', 'Ideas'],
+    # Sección opcional «Ciencia y avances»: apagada por defecto. `temas` le dice al modelo qué buscar
+    # (ej. ["clima", "energía"]); si está vacío, elige lo que tenga evidencia (paper o prueba).
+    'ciencia': {'activa': False, 'temas': []},
 }
+
+
+def ediciones_fechadas(carpeta: Path) -> list:
+    """Las fechas (YYYY-MM-DD) de las ediciones de `carpeta`, de la más vieja a la más nueva.
+    Solo cuentan los archivos `YYYY-MM-DD.html`: una maqueta o un `prueba.html` suelto no rompen nada."""
+    return sorted(p.stem for p in carpeta.glob('[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].html'))
 
 
 def leer_json(p: Path, que: str) -> dict:

@@ -2,7 +2,8 @@
 """
 Prueba de humo sin Gmail: arma una semana inventada en una carpeta temporal y corre
 armar.py y kindle.py contra ella. Sirve para ver que el diario se arma en tu máquina
-antes de conectar nada.
+antes de conectar nada. Cubre también los links al párrafo, el recorte bajo 98 KB, los
+flags --salida/--ciencia y el chequeo del EPUB.
 
 Uso: python3 tests/smoke.py [--guardar CARPETA]   # con --guardar deja el HTML y el EPUB ahí
 """
@@ -149,6 +150,82 @@ def main():
             code, out, err = correr('kindle.py', home, '2026-10-25')
             if code != 0:
                 fallas.append(f'kindle.py no arma el formato viejo: {err[-300:]}')
+        # --- 1.2.0: lo que sale de usar el diario de verdad ---
+        # Un html suelto en ediciones/ (una maqueta) no rompe a kindle.py ni a portada.py: solo cuentan YYYY-MM-DD.html
+        (home / 'ediciones' / 'zmaqueta.html').write_text('<html></html>')
+        code, out, err = correr('portada.py', home)
+        if code != 0:
+            fallas.append(f'portada.py se rompe con un html suelto en ediciones/: {err[-200:]}')
+        if shutil.which('pandoc'):
+            (home / 'state' / 'diario.json').write_text(json.dumps(DIARIO))
+            code, out, err = correr('kindle.py', home)
+            if code != 0:
+                fallas.append(f'kindle.py se rompe con un html suelto en ediciones/: {err[-300:]}')
+            else:
+                r = json.loads(out)
+                if r['titulo'] != 'Newsletter 25 de octubre de 2026':
+                    fallas.append(f'el título del libro debía ser la fecha de la edición: {r["titulo"]}')
+                if r['problemas_epub']:
+                    fallas.append(f'validar_epub encontró problemas: {r["problemas_epub"]}')
+        (home / 'ediciones' / 'zmaqueta.html').unlink()
+
+        # El título de un artículo salta al párrafo exacto (ancla + text fragment) y la nota citada va en «fuente ↗»
+        con_ancla = json.loads(json.dumps(DIARIO))
+        con_ancla['temas'][0]['articulos'][0]['ancla'] = 'terminó sin acuerdo'
+        (home / 'state' / 'con_ancla.json').write_text(json.dumps(con_ancla))
+        antes = sorted(p.name for p in (home / 'ediciones').iterdir())
+        prueba = home / 'prueba'
+        code, out, err = correr('armar.py', home, '--fecha', '2026-10-26', '--salida', str(prueba),
+                                '--diario', str(home / 'state' / 'con_ancla.json'))
+        h = (prueba / '2026-10-26.html').read_text() if (prueba / '2026-10-26.html').exists() else ''
+        if 'https://example.com/mundo/1#:~:text=termin%C3%B3%20sin%20acuerdo' not in h:
+            fallas.append('el título del artículo no lleva al párrafo (text fragment)')
+        if 'fuente ↗' not in h or 'example.com/mundo/cumbre' not in h:
+            fallas.append('falta «fuente ↗» con la nota citada')
+        if sorted(p.name for p in (home / 'ediciones').iterdir()) != antes:
+            fallas.append('--salida pisó ediciones/')
+        if not (prueba / 'verificacion.json').exists():
+            fallas.append('--salida no dejó verificacion.json en la carpeta de prueba')
+        if shutil.which('pandoc'):
+            code, out, err = correr('kindle.py', home, '2026-10-24', '--salida', str(prueba),
+                                    '--diario', str(home / 'state' / 'con_ancla.json'))
+            tipos = json.loads(out)['links_temas'] if code == 0 else {}
+            if tipos.get('parrafo', 0) < 1:
+                fallas.append(f'el libro no salta al párrafo: code={code} {tipos} {err[-200:]}')
+
+        # Bajo 98 KB: si el mail pasa el techo, se achica solo y lo anota en `recortes`
+        semana = json.loads(json.dumps(SEMANA))
+        semana['fuentes'][0]['ediciones'][0]['links'].append(
+            {'texto': 'Otra nota', 'url': 'https://example.com/mundo/otra', 'id': 'mundo:1:2'})
+        (home / 'state' / 'semana.json').write_text(json.dumps(semana))
+        grande = json.loads(json.dumps(DESTILADO['mundo']))
+        grande['destacados'] = [{'titulo': f'Nota {i}', 'linea': 'palabra ' * 7500, 'link': 'mundo:1:2'} for i in range(2)]
+        (home / 'state' / 'destilado' / 'mundo.json').write_text(json.dumps(grande))
+        code, out, err = correr('armar.py', home, '--fecha', '2026-10-27', '--salida', str(prueba))
+        verif = json.loads(out) if out.startswith('{') else {}
+        if verif.get('bytes', 10 ** 9) > 98000 or not verif.get('recortes'):
+            fallas.append(f'el mail debía achicarse solo bajo 98 KB: {verif.get("bytes")} {verif.get("recortes")}')
+        (home / 'state' / 'semana.json').write_text(json.dumps(SEMANA))
+        (home / 'state' / 'destilado' / 'mundo.json').write_text(json.dumps(DESTILADO['mundo']))
+
+        # «Ciencia y avances» es opcional: sin activarla no sale; con --ciencia sale en el mail y en el libro
+        cdir = home / 'ciencia'
+        (cdir / 'completo').mkdir(parents=True)
+        (cdir / 'ciencia_semana.json').write_text(json.dumps({'ciencia': [
+            {'n': 1, 'link': 'techie:1:1', 'fuente': 'techie', 'titulo': 'Un hallazgo con evidencia',
+             'resumen': 'Un ensayo mide el efecto.', 'por_que': 'Cambia la práctica.', 'url': 'https://example.com/ciencia', 'minutos': 3}]}))
+        (cdir / 'completo' / 'ciencia-1.txt').write_text('El ensayo midió el efecto en 400 personas.')
+        correr('armar.py', home, '--fecha', '2026-10-28', '--salida', str(prueba))
+        if 'Ciencia y avances' in (prueba / '2026-10-28.html').read_text():
+            fallas.append('«Ciencia y avances» no debería salir si no la activaste')
+        correr('armar.py', home, '--fecha', '2026-10-29', '--salida', str(prueba), '--ciencia', str(cdir / 'ciencia_semana.json'))
+        if 'Un hallazgo con evidencia' not in (prueba / '2026-10-29.html').read_text():
+            fallas.append('con --ciencia la sección debía salir en el mail')
+        if shutil.which('pandoc'):
+            code, out, err = correr('kindle.py', home, '2026-10-24', '--salida', str(prueba), '--ciencia', str(cdir / 'ciencia_semana.json'))
+            if code != 0 or json.loads(out)['ciencia'] != 1 or json.loads(out)['problemas_epub']:
+                fallas.append(f'el libro con ciencia falló: {out[-200:]} {err[-300:]}')
+
         if guardar and html.exists():
             guardar.mkdir(parents=True, exist_ok=True)
             shutil.copy(html, guardar)
